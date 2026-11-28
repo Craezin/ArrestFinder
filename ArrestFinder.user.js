@@ -2,7 +2,7 @@
 // @name         ArrestFinder
 // @author       Sin_Vida (Craezin)
 // @namespace    https://www.torn.com/
-// @version      1.1.13
+// @version      1.1.14
 // @description  Analyzes a player's jailed & crime stats across three time windows to classify them as a Good, Potential, or Bad arrest target.
 // @match        https://www.torn.com/profiles.php*
 // @downloadURL  https://github.com/Craezin/ArrestFinder/raw/refs/heads/main/ArrestFinder.user.js
@@ -197,13 +197,14 @@
      *     delta1wk = offenses(now) − offenses(1 week ago)   ← crimes in last 7 days
      *     delta2wk = offenses(now) − offenses(2 weeks ago)  ← crimes in last 14 days
      *
-     *   GOOD      → delta1wk >= 300  AND delta2wk >= 600
+     *   GOOD      → delta1wk >= 400  AND delta2wk >= 800
      *               (high, consistent criminal activity — very active target)
-     *   BAD       → delta1wk <  100  OR  delta2wk <  200
+     *   BAD       → delta1wk <  250  OR  delta2wk <  500
      *               (low activity in either window — target is dormant/inactive)
      *   POTENTIAL → everything in between
      *               (moderate activity; some risk the player may not be reliably active)
-     *               **BOOST**: Upgraded to GOOD if theft in last 7 days > 50 or illicit services > 25.
+     *               **BOOST**: Upgraded to GOOD if theft in last 7 days > 75% of crimes or illicit services > 50% of crimes
+     *                **Demote**: downgraded from good to potential if majority of crimes in fraud, cybercrime, vandalism
      *
      * ── COMBINED VERDICT ─────────────────────────────────────────────────────
      *   The two signals are scored (good=2, potential=1, bad=0) and the lower
@@ -224,8 +225,8 @@
         const delta1wk = offNow - offDays7;
         const delta2wk = offNow - offDays14;
 
-        if (delta1wk >= 300 && delta2wk >= 600) return 'good';
-        if (delta1wk < 100 || delta2wk < 200) return 'bad';
+        if (delta1wk >= 400 && delta2wk >= 800) return 'good';
+        if (delta1wk < 250 || delta2wk < 500) return 'bad';
         return 'potential';
     }
 
@@ -240,15 +241,21 @@
 
         const theftDelta7d   = (statsNow['theft'] ?? 0) - (statsDays7['theft'] ?? 0);
         const illicitDelta7d = (statsNow['illicitservices'] ?? 0) - (statsDays7['illicitservices'] ?? 0);
+        const fraudDelta7d   = (statsNow['fraud'] ?? 0) - (statsDays7['fraud'] ?? 0);
+        const vandalismDelta7d   = (statsNow['vandalism'] ?? 0) - (statsDays7['vandalism'] ?? 0);
+        const cybercrimeDelta7d   = (statsNow['cybercrime'] ?? 0) - (statsDays7['cybercrime'] ?? 0);
 
         const jailVerdict    = classifyJailed(jailNow, jailDays7, jailDays14);
         let offenseVerdict = classifyOffenses(offNow, offDays7, offDays14);
 
         // Boost logic based on historical database: high-yield crimes convert potential targets to good
-        if (offenseVerdict === 'potential' && (theftDelta7d > 50 || illicitDelta7d > 25)) {
+        if (offenseVerdict === 'potential' && (theftDelta7d > (offDays7*0.75) || illicitDelta7d > (offDays7*0.5))) {
             offenseVerdict = 'good';
         }
-
+        // Lower Score due to less valued crimes
+        if (offenseVerdict === 'good' && (fraudDelta7d > (offDays7*0.75) || vandalismDelta7d > (offDays7*0.75) || cybercrimeDelta7d > (offDays7*0.75)))) {
+            offenseVerdict = 'potential';
+        }
         const minScore = Math.min(SCORE[jailVerdict], SCORE[offenseVerdict]);
         return SCORE_TO_VERDICT[minScore];
     }
