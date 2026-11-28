@@ -2,7 +2,7 @@
 // @name         ArrestFinder
 // @author       Sin_Vida (Craezin)
 // @namespace    https://www.torn.com/
-// @version      1.1.14
+// @version      1.1.15
 // @description  Analyzes a player's jailed & crime stats across three time windows to classify them as a Good, Potential, or Bad arrest target.
 // @match        https://www.torn.com/profiles.php*
 // @downloadURL  https://github.com/Craezin/ArrestFinder/raw/refs/heads/main/ArrestFinder.user.js
@@ -253,7 +253,7 @@
             offenseVerdict = 'good';
         }
         // Lower Score due to less valued crimes
-        if (offenseVerdict === 'good' && (fraudDelta7d > (offDays7*0.75) || vandalismDelta7d > (offDays7*0.75) || cybercrimeDelta7d > (offDays7*0.75)))) {
+        if (offenseVerdict === 'good' && (fraudDelta7d > (offDays7*0.75) || vandalismDelta7d > (offDays7*0.75) || cybercrimeDelta7d > (offDays7*0.75))) {
             offenseVerdict = 'potential';
         }
         const minScore = Math.min(SCORE[jailVerdict], SCORE[offenseVerdict]);
