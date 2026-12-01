@@ -2,7 +2,7 @@
 // @name         ArrestFinder
 // @author       Sin_Vida (Craezin)
 // @namespace    https://www.torn.com/
-// @version      1.2.1
+// @version      1.2.2
 // @description  Scores a player as an arrest target from 1 (unlikely) to 5 (very likely) using their jail and crime stats over the last 14 days.
 // @match        https://www.torn.com/profiles.php*
 // @downloadURL  https://github.com/Craezin/ArrestFinder/raw/refs/heads/main/ArrestFinder.user.js
@@ -205,7 +205,7 @@
             #af-panel .af-table { width: 100%; border-collapse: collapse; font-size: 12px; }
             #af-panel .af-table th { background: ${COLORS.bgAlt}; color: ${COLORS.muted}; text-align: left; padding: 5px 8px;
                 border-bottom: 1px solid ${COLORS.border}; text-transform: uppercase; font-size: 10px; letter-spacing: 0.5px; }
-            #af-panel .af-table td { padding: 5px 8px; border-bottom: 1px solid #2a2a2a; }
+            #af-panel .af-table td { padding: 5px 8px; border-bottom: 1px solid #2a2a2a; color: ${COLORS.text}; }
             #af-panel .af-table tr:last-child td { border-bottom: none; }
             #af-panel .af-table tr:nth-child(even) td { background: ${COLORS.bgAlt}; }
             #af-panel .af-stat-name { font-weight: bold; color: #bbb; }
