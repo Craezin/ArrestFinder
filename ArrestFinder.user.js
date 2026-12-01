@@ -2,7 +2,7 @@
 // @name         ArrestFinder
 // @author       Sin_Vida (Craezin)
 // @namespace    https://www.torn.com/
-// @version      1.8.0
+// @version      1.9.0
 // @description  Scores a player as an arrest target from 1 (unlikely) to 5 (very likely) using their jail and crime stats over the last 14 days.
 // @match        https://www.torn.com/profiles.php*
 // @downloadURL  https://github.com/Craezin/ArrestFinder/raw/refs/heads/main/ArrestFinder.user.js
@@ -156,42 +156,50 @@
     /**
      * Scores a target from 1 (worst) to 5 (best), based on 149 historical arrests.
      *
-     *   Crimes in 14d     <400: 0 · 400–599: +1 · 600–799: +2 · 800–999: +3 · 1000+: +4
+     * Normally reads the last 14 days. If they were jailed in that time, it reads the last
+     * 7 days instead (activity since the jail), with the crime-volume thresholds halved.
+     *
+     *   Crime volume      14d: <400: 0 · 400–599: +1 · 600–799: +2 · 800–999: +3 · 1000+: +4
+     *                      7d: <200: 0 · 200–299: +1 · 300–399: +2 · 400–499: +3 ·  500+: +4
      *   Jailed in 14d     −1
-     *   Variety           +1 if 3+ crime types each make up ≥5% of 14d crimes
-     *   Theft focus       +1 if theft is ≥50% of 14d crimes
-     *   Low-value focus   −1 if fraud or vandalism is ≥50% of 14d crimes
+     *   Variety           +1 if 3+ crime types each make up ≥5% of crimes in the window
+     *   Theft focus       +1 if theft is ≥50% of crimes in the window
+     *   Low-value focus   −1 if fraud or vandalism is ≥50% of crimes in the window
      *
      *   Score = points + 1, clamped to 1–5. Jailed in the last 7 days caps it at 1.
      */
     function scoreTarget(now, weekAgo, twoWeeksAgo) {
         const gained = (stat, since) => Math.max(0, (now[stat] ?? 0) - (since[stat] ?? 0));
-        const crimes = gained('crimes', twoWeeksAgo);
-        const shareOf = (type) => crimes > 0 ? gained(type, twoWeeksAgo) / crimes : 0;
+        const jailedTwoWeeks = gained('jailed', twoWeeksAgo);
+        const window = jailedTwoWeeks > 0 ? '7d' : '14d';
+        const since = window === '7d' ? weekAgo : twoWeeksAgo;
+        const volumeThresholds = window === '7d' ? [200, 300, 400, 500] : [400, 600, 800, 1000];
+
+        const crimes = gained('crimes', since);
+        const shareOf = (type) => crimes > 0 ? gained(type, since) / crimes : 0;
         const pct = (type) => `${Math.round(shareOf(type) * 100)}%`;
         const reasons = [];   // { text, effect } — effect is +n / −n points, or 'cap'
         const add = (text, effect) => { reasons.push({ text, effect }); return typeof effect === 'number' ? effect : 0; };
 
         // Table cells that affected the score, e.g. marks['14d'].fraud = 'bad'. 'bad' always wins over 'good'.
         const marks = { '7d': {}, '14d': {} };
-        const mark = (window, stat, tone) => { if (marks[window][stat] !== 'bad') marks[window][stat] = tone; };
+        const mark = (column, stat, tone) => { if (marks[column][stat] !== 'bad') marks[column][stat] = tone; };
 
-        let points = add(`${formatNumber(crimes)} crimes`, [400, 600, 800, 1000].filter((min) => crimes >= min).length);
-        mark('14d', 'crimes', points > 0 ? 'good' : 'bad');
+        let points = add(`${formatNumber(crimes)} crimes in ${window}`, volumeThresholds.filter((min) => crimes >= min).length);
+        mark(window, 'crimes', points > 0 ? 'good' : 'bad');
 
-        const jailedTwoWeeks = gained('jailed', twoWeeksAgo);
-        if (jailedTwoWeeks > 0) { points += add(`Jailed ${jailedTwoWeeks}×`, -1); mark('14d', 'jailed', 'bad'); }
+        if (jailedTwoWeeks > 0) { points += add(`Jailed ${jailedTwoWeeks}× · using 7d`, -1); mark('14d', 'jailed', 'bad'); }
 
         const activeTypes = CRIME_TYPES.filter((type) => shareOf(type) >= 0.05);
         if (activeTypes.length >= 3) {
             points += add(`${activeTypes.length} types`, 1);
-            activeTypes.forEach((type) => mark('14d', type, 'good'));
+            activeTypes.forEach((type) => mark(window, type, 'good'));
         }
 
-        if (shareOf('theft') >= 0.5) { points += add(`Theft ${pct('theft')}`, 1); mark('14d', 'theft', 'good'); }
+        if (shareOf('theft') >= 0.5) { points += add(`Theft ${pct('theft')}`, 1); mark(window, 'theft', 'good'); }
 
         const lowValueType = ['fraud', 'vandalism'].find((type) => shareOf(type) >= 0.5);
-        if (lowValueType) { points += add(`${STAT_LABELS[lowValueType]} ${pct(lowValueType)}`, -1); mark('14d', lowValueType, 'bad'); }
+        if (lowValueType) { points += add(`${STAT_LABELS[lowValueType]} ${pct(lowValueType)}`, -1); mark(window, lowValueType, 'bad'); }
 
         let score = Math.min(5, Math.max(1, points + 1));
         if (gained('jailed', weekAgo) > 0) { score = 1; add('Jailed in 7d', 'cap'); mark('7d', 'jailed', 'bad'); }
