@@ -2,7 +2,7 @@
 // @name         ArrestFinder
 // @author       Sin_Vida (Craezin)
 // @namespace    https://www.torn.com/
-// @version      1.4.1
+// @version      1.4.2
 // @description  Scores a player as an arrest target from 1 (unlikely) to 5 (very likely) using their jail and crime stats over the last 14 days.
 // @match        https://www.torn.com/profiles.php*
 // @downloadURL  https://github.com/Craezin/ArrestFinder/raw/refs/heads/main/ArrestFinder.user.js
@@ -172,19 +172,18 @@
         return n == null ? '—' : Number(n).toLocaleString();
     }
 
-    // Shows how much a stat changed. Only jail and total crimes are coloured:
-    // jail increases are red; total crimes by activity level (thresholds double for 14d).
+    // Shows how much a stat went up (these stats never go down). Only jail and total crimes
+    // are coloured: any jail is red; total crimes by activity level (thresholds double for 14d).
     function formatChange(stat, current, past, days) {
         if (current == null || past == null) return '';
         const change = current - past;
         let color = COLORS.muted;
-        if (stat === 'jailed' && change !== 0) color = change > 0 ? COLORS.red : COLORS.green;
+        if (stat === 'jailed' && change > 0) color = COLORS.red;
         if (stat === 'crimes') {
             const scale = days / 7;
             color = change >= 250 * scale ? COLORS.green : change >= 125 * scale ? COLORS.amber : COLORS.red;
         }
-        const text = change === 0 ? '±0' : `${change > 0 ? '+' : ''}${formatNumber(change)}`;
-        return `<span class="af-change" style="color:${color}">${text}</span>`;
+        return `<span class="af-change" style="color:${color}">+${formatNumber(change)}</span>`;
     }
 
     function buildReasonChips(reasons) {
@@ -215,7 +214,7 @@
 
         return `<div class="af-section-label">Stat Breakdown</div>
             <table class="af-table">
-                <thead><tr><th>Stat</th><th>Now</th><th>7d %</th><th>14d %</th></tr></thead>
+                <thead><tr><th>Stat</th><th>Now</th><th>7d</th><th>14d</th></tr></thead>
                 <tbody>${rows}</tbody>
             </table>`;
     }
