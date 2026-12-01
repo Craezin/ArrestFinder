@@ -2,7 +2,7 @@
 // @name         ArrestFinder
 // @author       Sin_Vida (Craezin)
 // @namespace    https://www.torn.com/
-// @version      1.6.0
+// @version      1.7.0
 // @description  Scores a player as an arrest target from 1 (unlikely) to 5 (very likely) using their jail and crime stats over the last 14 days.
 // @match        https://www.torn.com/profiles.php*
 // @downloadURL  https://github.com/Craezin/ArrestFinder/raw/refs/heads/main/ArrestFinder.user.js
@@ -12,9 +12,8 @@
 // @grant        GM_deleteValue
 // @grant        GM_xmlhttpRequest
 // @grant        GM_registerMenuCommand
+// @grant        GM_setClipboard
 // @connect      api.torn.com
-// @connect      script.google.com
-// @connect      script.googleusercontent.com
 // @run-at       document-idle
 // ==/UserScript==
 
@@ -22,10 +21,8 @@
     'use strict';
 
     // ─── Settings ─────────────────────────────────────────────────────────────
-    const API_KEY_STORAGE      = 'arrestfinder_apikey';
-    const CACHE_STORAGE        = 'arrestfinder_cache';
-    const SHEET_URL_STORAGE    = 'arrestfinder_sheet_url';
-    const SHEET_SECRET_STORAGE = 'arrestfinder_sheet_secret';
+    const API_KEY_STORAGE = 'arrestfinder_apikey';
+    const CACHE_STORAGE   = 'arrestfinder_cache';
     const CACHE_LIFETIME  = 60 * 60 * 1000;   // reuse a player's stats for 1 hour
     const DAY_SECONDS     = 24 * 60 * 60;
     const CRIME_TYPES     = ['vandalism', 'theft', 'counterfeiting', 'fraud', 'illicitservices', 'cybercrime', 'extortion', 'illegalproduction'];
@@ -54,6 +51,7 @@
     const HAS_GM = {
         get: typeof GM_getValue === 'function', set: typeof GM_setValue === 'function', del: typeof GM_deleteValue === 'function',
         xhr: typeof GM_xmlhttpRequest === 'function', menu: typeof GM_registerMenuCommand === 'function',
+        clipboard: typeof GM_setClipboard === 'function',
     };
 
     // Some mobile userscript engines (e.g. TornPDA) don't define document.currentScript.
@@ -127,67 +125,29 @@
         return stats;
     }
 
-    // ─── Google Sheet logging ─────────────────────────────────────────────────
-    // Rows go to a Google Apps Script web app (see google-sheet/ArrestLogger.gs) in the
-    // old Arrests layout: Username, Level, Script Verdict, Times Jailed 7d/14d/1m,
-    // Total Crimes 7d/14d, then Vandalism…Cybercrime 7d/14d, Result.
+    // ─── Copy result for the Arrests sheet ───────────────────────────────────
+    // Tab-separated row in the Arrests tab's column order: Username, Level, Script Verdict,
+    // Times Jailed 7d/14d/1m, Total Crimes 7d/14d, Vandalism…Cybercrime 7d/14d, Result,
+    // then Nerve Refills 7d/14d. Level and 1m jail are left blank.
     const SHEET_CRIME_TYPES = ['vandalism', 'theft', 'counterfeiting', 'fraud', 'illicitservices', 'cybercrime'];
 
     function buildSheetRow(playerName, verdict, [now, weekAgo, twoWeeksAgo], result) {
         const gained = (stat, since) => now[stat] == null || since[stat] == null ? '' : now[stat] - since[stat];
         const bothWindows = (stat) => [gained(stat, weekAgo), gained(stat, twoWeeksAgo)];
         return [playerName, '', verdict, ...bothWindows('jailed'), '', ...bothWindows('crimes'),
-            ...SHEET_CRIME_TYPES.flatMap(bothWindows), result];
+            ...SHEET_CRIME_TYPES.flatMap(bothWindows), result, ...bothWindows('nerverefills')].join('\t');
     }
 
-    function promptForSheet() {
-        const url = prompt('ArrestFinder — Paste your Google Apps Script web app URL:\n(Leave blank to stop logging results)', readSetting(SHEET_URL_STORAGE));
-        if (url === null) return false;
-        if (!url.trim()) { writeSetting(SHEET_URL_STORAGE, ''); writeSetting(SHEET_SECRET_STORAGE, ''); return false; }
-        if (!/^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(url.trim())) {
-            alert('ArrestFinder: That doesn\'t look like a web app URL. It should look like https://script.google.com/macros/s/…/exec');
-            return false;
-        }
-        const secret = prompt('ArrestFinder — Enter the SECRET from your Apps Script:', readSetting(SHEET_SECRET_STORAGE));
-        if (!secret?.trim()) return false;
-        writeSetting(SHEET_URL_STORAGE, url.trim());
-        writeSetting(SHEET_SECRET_STORAGE, secret.trim());
-        return true;
-    }
-
-    function sendToSheet(row) {
-        const url = readSetting(SHEET_URL_STORAGE);
-        const body = JSON.stringify({ secret: readSetting(SHEET_SECRET_STORAGE), row });
-        return new Promise((resolve, reject) => {
-            if (!HAS_GM.xhr) {
-                // Without GM_xmlhttpRequest the reply can't be read (CORS), so a sent request counts as logged.
-                fetch(url, { method: 'POST', mode: 'no-cors', body }).then(() => resolve(), () => reject(new Error('Network error')));
-                return;
-            }
-            GM_xmlhttpRequest({ method: 'POST', url, data: body, headers: { 'Content-Type': 'text/plain' }, timeout: 20000,
-                onload: (res) => {
-                    let reply;
-                    try { reply = JSON.parse(res.responseText); } catch { return reject(new Error('Unexpected reply from the sheet')); }
-                    reply.ok ? resolve() : reject(new Error(reply.error || 'The sheet rejected the row'));
-                },
-                onerror: () => reject(new Error('Network error')),
-                ontimeout: () => reject(new Error('Request timed out')) });
-        });
-    }
-
-    // Asks for the outcome, then logs it. Returns the text to show, or null if cancelled.
-    async function logResult(success, playerName, verdict, snapshots) {
-        if (!readSetting(SHEET_URL_STORAGE) && !promptForSheet()) return null;
-        let result = 'No';
-        if (success) {
-            const payout = prompt(`ArrestFinder — Payout for arresting ${playerName}? (e.g. 1.2m, 800k)`);
-            if (!payout?.trim()) return null;
-            result = payout.trim().toLowerCase();
-        } else if (!confirm(`ArrestFinder: Log a failed arrest for ${playerName}?`)) {
-            return null;
-        }
-        await sendToSheet(buildSheetRow(playerName, verdict, snapshots, result));
-        return success ? `✓ Logged success (${result})` : '✗ Logged failed arrest';
+    // Tries each way of copying in turn. Returns false if the browser blocked all of them.
+    async function copyToClipboard(text) {
+        if (HAS_GM.clipboard) { GM_setClipboard(text, 'text'); return true; }
+        try { await navigator.clipboard.writeText(text); return true; } catch { /* try the older way */ }
+        const box = Object.assign(document.createElement('textarea'), { value: text });
+        document.body.appendChild(box);
+        box.select();
+        const copied = document.execCommand('copy');
+        box.remove();
+        return copied;
     }
 
     // ─── Scoring ──────────────────────────────────────────────────────────────
@@ -303,11 +263,14 @@
             #af-panel .af-meta { display: flex; justify-content: flex-end; align-items: center; gap: 8px;
                 font-size: 11px; color: ${COLORS.muted}; margin: -4px 0 6px; }
             #af-panel .af-refresh { all: unset; color: ${COLORS.accent}; cursor: pointer; font-size: 11px; }
-            #af-panel .af-log { display: flex; justify-content: flex-end; align-items: center; gap: 6px; margin-top: 10px;
-                font-size: 12px; color: ${COLORS.muted}; }
+            #af-panel .af-log { display: flex; align-items: center; gap: 6px; margin-top: 10px; }
+            #af-panel .af-payout { flex: 1; min-width: 0; background: ${COLORS.bgAlt}; color: ${COLORS.text}; border: 1px solid ${COLORS.border};
+                border-radius: 4px; padding: 4px 8px; font-size: 12px; }
+            #af-panel .af-log-note { font-size: 11px; color: ${COLORS.muted}; text-align: right; margin-top: 4px; min-height: 14px; }
+            #af-panel .af-copy-box { display: block; width: 100%; box-sizing: border-box; margin-top: 4px; height: 40px; font-size: 11px;
+                background: ${COLORS.bgAlt}; color: ${COLORS.text}; border: 1px solid ${COLORS.border}; }
             #af-panel .af-log-btn { all: unset; color: #fff; font-size: 12px; font-weight: bold; padding: 4px 10px;
                 border-radius: 4px; cursor: pointer; }
-            #af-panel .af-log-btn:disabled { opacity: 0.5; cursor: default; }
             #af-panel .af-key-btn { margin-left: 8px; background: ${COLORS.accent}; color: #fff; border: none; padding: 3px 10px;
                 border-radius: 4px; font-size: 12px; font-weight: bold; cursor: pointer; }
             #af-panel .af-section-label { font-size: 11px; color: ${COLORS.muted}; text-transform: uppercase; letter-spacing: 0.5px;
@@ -392,24 +355,34 @@
             <div class="af-meta"><span>${fromCache ? 'Cached · ' : ''}${minutesOld < 1 ? 'just now' : `${minutesOld} min ago`}</span>
                 <button type="button" class="af-refresh">↻ Refresh</button></div>
             ${buildStatsTable(entry.snapshots, marks)}
-            <div class="af-log">Log result:
+            <div class="af-log">
+                <input type="text" class="af-payout" placeholder="Payout, e.g. 1.2m" inputmode="text" autocomplete="off">
                 <button type="button" class="af-log-btn" data-success="1" style="background:${COLORS.green}">✓ Success</button>
                 <button type="button" class="af-log-btn" data-success="" style="background:${COLORS.red}">✗ Failed</button>
-            </div>`;
+            </div>
+            <div class="af-log-note"></div>`;
         result.querySelector('.af-refresh').addEventListener('click', () => analyze(playerId, apiKey, panel, true));
 
-        const logRow = result.querySelector('.af-log');
+        // ✓ Success / ✗ Failed copy a tab-separated row to paste into the Arrests sheet.
+        const payoutInput = result.querySelector('.af-payout');
+        const note = result.querySelector('.af-log-note');
         const playerName = document.title.match(/^(.+?)'s Profile/)?.[1] ?? playerId;
-        logRow.querySelectorAll('.af-log-btn').forEach((button) => button.addEventListener('click', async () => {
-            const buttons = logRow.querySelectorAll('.af-log-btn');
-            buttons.forEach((b) => { b.disabled = true; });
-            try {
-                const message = await logResult(Boolean(button.dataset.success), playerName, `${score}/5 · ${label}`, entry.snapshots);
-                if (message) logRow.textContent = message;
-            } catch (err) {
-                alert(`ArrestFinder: Couldn't log the result — ${err.message}`);
-            } finally {
-                buttons.forEach((b) => { b.disabled = false; });
+        result.querySelectorAll('.af-log-btn').forEach((button) => button.addEventListener('click', async () => {
+            const success = Boolean(button.dataset.success);
+            const payout = payoutInput.value.trim().toLowerCase();
+            if (success && !payout) {
+                note.textContent = 'Enter the payout first.';
+                payoutInput.focus();
+                return;
+            }
+            const row = buildSheetRow(playerName, `${score}/5 · ${label}`, entry.snapshots, success ? payout : 'No');
+            if (await copyToClipboard(row)) {
+                note.textContent = `${success ? `✓ Success (${payout})` : '✗ Failed'} copied — paste it into the sheet.`;
+            } else {
+                note.innerHTML = 'Couldn\'t copy automatically. Select and copy this:<textarea class="af-copy-box" readonly></textarea>';
+                const box = note.querySelector('textarea');
+                box.value = row;
+                box.select();
             }
         }));
 
@@ -433,7 +406,6 @@
 
         if (HAS_GM.menu) {
             GM_registerMenuCommand('🔑 Set API Key', () => promptForKey(playerId));
-            GM_registerMenuCommand('📊 Set Google Sheet', () => { if (promptForSheet()) alert('ArrestFinder: Google Sheet saved.'); });
             GM_registerMenuCommand('🗑️ Clear API Key', () => {
                 if (!confirm('ArrestFinder: Clear the saved API key?')) return;
                 setApiKey('');
