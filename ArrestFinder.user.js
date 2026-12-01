@@ -2,7 +2,7 @@
 // @name         ArrestFinder
 // @author       Sin_Vida (Craezin)
 // @namespace    https://www.torn.com/
-// @version      1.3.0
+// @version      1.4.0
 // @description  Scores a player as an arrest target from 1 (unlikely) to 5 (very likely) using their jail and crime stats over the last 14 days.
 // @match        https://www.torn.com/profiles.php*
 // @downloadURL  https://github.com/Craezin/ArrestFinder/raw/refs/heads/main/ArrestFinder.user.js
@@ -146,24 +146,24 @@
         const crimes = gained('crimes', twoWeeksAgo);
         const shareOf = (type) => crimes > 0 ? gained(type, twoWeeksAgo) / crimes : 0;
         const pct = (type) => `${Math.round(shareOf(type) * 100)}%`;
-        const reasons = [];
+        const reasons = [];   // { text, effect } — effect is +n / −n points, or 'cap'
+        const add = (text, effect) => { reasons.push({ text, effect }); return typeof effect === 'number' ? effect : 0; };
 
-        let points = [400, 600, 800, 1000].filter((min) => crimes >= min).length;
-        reasons.push(`${formatNumber(crimes)} crimes in 14d (+${points})`);
+        let points = add(`${formatNumber(crimes)} crimes`, [400, 600, 800, 1000].filter((min) => crimes >= min).length);
 
         const jailedTwoWeeks = gained('jailed', twoWeeksAgo);
-        if (jailedTwoWeeks > 0) { points--; reasons.push(`Jailed ${jailedTwoWeeks}× in 14d (−1)`); }
+        if (jailedTwoWeeks > 0) points += add(`Jailed ${jailedTwoWeeks}×`, -1);
 
         const activeTypes = CRIME_TYPES.filter((type) => shareOf(type) >= 0.05).length;
-        if (activeTypes >= 3) { points++; reasons.push(`${activeTypes} crime types (+1)`); }
+        if (activeTypes >= 3) points += add(`${activeTypes} types`, 1);
 
-        if (shareOf('theft') >= 0.5) { points++; reasons.push(`Theft-focused, ${pct('theft')} (+1)`); }
+        if (shareOf('theft') >= 0.5) points += add(`Theft ${pct('theft')}`, 1);
 
         const lowValueType = ['fraud', 'vandalism'].find((type) => shareOf(type) >= 0.5);
-        if (lowValueType) { points--; reasons.push(`${STAT_LABELS[lowValueType]}-focused, ${pct(lowValueType)} (−1)`); }
+        if (lowValueType) points += add(`${STAT_LABELS[lowValueType]} ${pct(lowValueType)}`, -1);
 
         let score = Math.min(5, Math.max(1, points + 1));
-        if (gained('jailed', weekAgo) > 0) { score = 1; reasons.push('Jailed in last 7d (capped at 1)'); }
+        if (gained('jailed', weekAgo) > 0) { score = 1; add('Jailed in 7d', 'cap'); }
         return { score, reasons };
     }
 
@@ -172,36 +172,49 @@
         return n == null ? '—' : Number(n).toLocaleString();
     }
 
-    // Shows how much a stat changed. Jail increases are red; crime increases are
-    // coloured by how active they are for the window (thresholds double for 14d).
+    // Shows how much a stat changed. Only jail and total crimes are coloured:
+    // jail increases are red; total crimes by activity level (thresholds double for 14d).
     function formatChange(stat, current, past, days) {
         if (current == null || past == null) return '';
         const change = current - past;
-        if (change === 0) return '<span class="af-change" style="color:' + COLORS.muted + '">±0</span>';
-
-        let color;
-        if (stat === 'jailed') color = change > 0 ? COLORS.red : COLORS.green;
-        else {
+        let color = COLORS.muted;
+        if (stat === 'jailed' && change !== 0) color = change > 0 ? COLORS.red : COLORS.green;
+        if (stat === 'crimes') {
             const scale = days / 7;
             color = change >= 250 * scale ? COLORS.green : change >= 125 * scale ? COLORS.amber : COLORS.red;
         }
-        return `<span class="af-change" style="color:${color}">${change > 0 ? '+' : ''}${formatNumber(change)}</span>`;
+        const text = change === 0 ? '±0' : `${change > 0 ? '+' : ''}${formatNumber(change)}`;
+        return `<span class="af-change" style="color:${color}">${text}</span>`;
+    }
+
+    function buildReasonChips(reasons) {
+        return reasons.map(({ text, effect }) => {
+            const label = effect === 'cap' ? 'cap 1' : effect > 0 ? `+${effect}` : effect < 0 ? `−${-effect}` : '+0';
+            const color = effect === 'cap' || effect < 0 ? COLORS.red : effect > 0 ? COLORS.green : COLORS.muted;
+            return `<span class="af-chip">${text} <b style="color:${color}">${label}</b></span>`;
+        }).join('');
     }
 
     function buildStatsTable(now, weekAgo, twoWeeksAgo) {
+        const crimes14 = (now.crimes ?? 0) - (twoWeeksAgo.crimes ?? 0);
+        const share = (stat) => {
+            if (!CRIME_TYPES.includes(stat) || crimes14 <= 0 || now[stat] == null) return '';
+            return `${Math.round(((now[stat] - (twoWeeksAgo[stat] ?? 0)) / crimes14) * 100)}%`;
+        };
         const rows = ['jailed', 'crimes', ...CRIME_TYPES, 'nerverefills'].map((stat) => {
-            const bold = stat === 'jailed' ? ' class="af-bold"' : '';
+            const bold = stat === 'jailed' || stat === 'crimes' ? ' af-bold' : '';
             return `<tr>
-                <td class="af-stat-name${stat === 'jailed' ? ' af-bold' : ''}">${STAT_LABELS[stat]}</td>
-                <td${bold}>${formatNumber(now[stat])}</td>
+                <td class="af-stat-name${bold}">${STAT_LABELS[stat]}</td>
+                <td class="${bold}">${formatNumber(now[stat])}</td>
                 <td>${formatNumber(weekAgo[stat])} ${formatChange(stat, now[stat], weekAgo[stat], 7)}</td>
                 <td>${formatNumber(twoWeeksAgo[stat])} ${formatChange(stat, now[stat], twoWeeksAgo[stat], 14)}</td>
+                <td class="af-share">${share(stat)}</td>
             </tr>`;
         }).join('');
 
         return `<div class="af-section-label">Stat Breakdown</div>
             <table class="af-table">
-                <thead><tr><th>Stat</th><th>Now</th><th>7 Days Ago</th><th>14 Days Ago</th></tr></thead>
+                <thead><tr><th>Stat</th><th>Now</th><th>7d ago</th><th>14d ago</th><th>14d %</th></tr></thead>
                 <tbody>${rows}</tbody>
             </table>`;
     }
@@ -221,27 +234,31 @@
             #af-panel .af-status { color: ${COLORS.muted}; font-size: 12px; margin-bottom: 8px; }
             #af-panel .af-score-box { border: 2px solid; border-radius: 5px; padding: 10px 14px; margin-bottom: 10px;
                 font-weight: bold; font-size: 15px; text-align: center; }
-            #af-panel .af-cache-note { font-size: 11px; color: ${COLORS.muted}; text-align: right; margin: -4px 0 4px; }
-            #af-panel .af-refresh { color: ${COLORS.accent}; text-decoration: none; }
-            #af-panel .af-reasons { font-size: 11px; font-weight: normal; color: ${COLORS.text}; margin-top: 4px; }
+            #af-panel .af-header-right { display: flex; align-items: center; gap: 8px; }
+            #af-panel .af-pill { padding: 2px 8px; border-radius: 10px; font-size: 12px; font-weight: bold; }
+            #af-panel .af-reasons { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px; margin-top: 6px; }
+            #af-panel .af-chip { font-size: 11px; font-weight: normal; color: ${COLORS.text}; background: #ffffff14;
+                border-radius: 10px; padding: 2px 8px; white-space: nowrap; }
+            #af-panel .af-meta { display: flex; justify-content: flex-end; align-items: center; gap: 8px;
+                font-size: 11px; color: ${COLORS.muted}; margin: -4px 0 6px; }
+            #af-panel .af-refresh { all: unset; color: ${COLORS.accent}; cursor: pointer; font-size: 11px; }
             #af-panel .af-key-btn { margin-left: 8px; background: ${COLORS.accent}; color: #fff; border: none; padding: 3px 10px;
                 border-radius: 4px; font-size: 12px; font-weight: bold; cursor: pointer; }
             #af-panel .af-section-label { font-size: 11px; color: ${COLORS.muted}; text-transform: uppercase; letter-spacing: 0.5px;
                 margin: 8px 0 4px; font-weight: bold; }
             #af-panel .af-table { width: 100%; border-collapse: collapse; font-size: 12px; }
             #af-panel .af-table th { background: ${COLORS.bgAlt}; color: ${COLORS.muted}; text-align: left; padding: 5px 8px;
-                border-bottom: 1px solid ${COLORS.border}; text-transform: uppercase; font-size: 10px; letter-spacing: 0.5px; }
+                border-bottom: 1px solid ${COLORS.border}; text-transform: uppercase; font-size: 10px; letter-spacing: 0.5px; white-space: nowrap; }
             #af-panel .af-table td { padding: 5px 8px; border-bottom: 1px solid #2a2a2a; color: ${COLORS.text}; }
             #af-panel .af-table tr:last-child td { border-bottom: none; }
             #af-panel .af-table tr:nth-child(even) td { background: ${COLORS.bgAlt}; }
             #af-panel .af-stat-name { font-weight: bold; color: #bbb; }
             #af-panel .af-bold { color: #fff; font-weight: bold; }
             #af-panel .af-change { font-size: 11px; }
+            #af-panel .af-share { color: ${COLORS.muted}; text-align: right; }
             #af-panel .af-spinner { display: inline-block; width: 12px; height: 12px; border: 2px solid #555; border-top-color: ${COLORS.accent};
                 border-radius: 50%; animation: af-spin 0.7s linear infinite; vertical-align: middle; margin-right: 6px; }
             @keyframes af-spin { to { transform: rotate(360deg); } }
-            #af-badge { margin: 5px 0; font-size: 12px; font-weight: bold; }
-            #af-badge .af-pill { margin-left: 6px; padding: 2px 6px; border-radius: 4px; }
         `;
         document.head.appendChild(style);
     }
@@ -252,13 +269,13 @@
     function renderPanel(playerId) {
         const titleBar = getTitleBar();
         document.getElementById('af-panel')?.remove();
-        document.getElementById('af-badge')?.remove();
 
         const panel = document.createElement('div');
         panel.id = 'af-panel';
         panel.className = 'af-collapsed';
         panel.innerHTML = `
-            <div class="af-header"><span class="af-title">🚔 ArrestFinder</span><span class="af-toggle">▼</span></div>
+            <div class="af-header"><span class="af-title">🚔 ArrestFinder</span>
+                <span class="af-header-right"><span class="af-pill" hidden></span><span class="af-toggle">▼</span></span></div>
             <div class="af-body"><div class="af-status"></div><div class="af-result"></div></div>`;
         panel.querySelector('.af-header').addEventListener('click', () => panel.classList.toggle('af-collapsed'));
         titleBar.appendChild(panel);
@@ -304,21 +321,17 @@
 
         result.innerHTML = `
             <div class="af-score-box" style="color:${color}; border-color:${color}; background:${color}22">
-                Arrest score ${score}/5 · ${label}<div class="af-reasons">${reasons.join(' · ')}</div>
+                Arrest score ${score}/5 · ${label}<div class="af-reasons">${buildReasonChips(reasons)}</div>
             </div>
-            <div class="af-cache-note">${fromCache ? 'Cached · ' : ''}Fetched ${minutesOld < 1 ? 'just now' : `${minutesOld} min ago`}
-                · <a href="#" class="af-refresh">↻ Refresh</a></div>
+            <div class="af-meta"><span>${fromCache ? 'Cached · ' : ''}${minutesOld < 1 ? 'just now' : `${minutesOld} min ago`}</span>
+                <button type="button" class="af-refresh">↻ Refresh</button></div>
             ${buildStatsTable(...entry.snapshots)}`;
-        result.querySelector('.af-refresh').addEventListener('click', (event) => {
-            event.preventDefault();
-            analyze(playerId, apiKey, panel, true);
-        });
+        result.querySelector('.af-refresh').addEventListener('click', () => analyze(playerId, apiKey, panel, true));
 
-        document.getElementById('af-badge')?.remove();
-        const badge = document.createElement('div');
-        badge.id = 'af-badge';
-        badge.innerHTML = `Arrest:<span class="af-pill" style="background:${color}; color:${textColor}">${score}/5 · ${label}</span>`;
-        getTitleBar().appendChild(badge);
+        const pill = panel.querySelector('.af-pill');
+        Object.assign(pill.style, { background: color, color: textColor });
+        pill.textContent = `${score}/5 · ${label}`;
+        pill.hidden = false;
     }
 
     function promptForKey(playerId) {
