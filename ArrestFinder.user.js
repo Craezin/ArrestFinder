@@ -2,7 +2,7 @@
 // @name         ArrestFinder
 // @author       Sin_Vida (Craezin)
 // @namespace    https://www.torn.com/
-// @version      1.4.2
+// @version      1.5.0
 // @description  Scores a player as an arrest target from 1 (unlikely) to 5 (very likely) using their jail and crime stats over the last 14 days.
 // @match        https://www.torn.com/profiles.php*
 // @downloadURL  https://github.com/Craezin/ArrestFinder/raw/refs/heads/main/ArrestFinder.user.js
@@ -149,41 +149,35 @@
         const reasons = [];   // { text, effect } — effect is +n / −n points, or 'cap'
         const add = (text, effect) => { reasons.push({ text, effect }); return typeof effect === 'number' ? effect : 0; };
 
+        // Table cells that affected the score, e.g. marks['14d'].fraud = 'bad'. 'bad' always wins over 'good'.
+        const marks = { '7d': {}, '14d': {} };
+        const mark = (window, stat, tone) => { if (marks[window][stat] !== 'bad') marks[window][stat] = tone; };
+
         let points = add(`${formatNumber(crimes)} crimes`, [400, 600, 800, 1000].filter((min) => crimes >= min).length);
+        mark('14d', 'crimes', points > 0 ? 'good' : 'bad');
 
         const jailedTwoWeeks = gained('jailed', twoWeeksAgo);
-        if (jailedTwoWeeks > 0) points += add(`Jailed ${jailedTwoWeeks}×`, -1);
+        if (jailedTwoWeeks > 0) { points += add(`Jailed ${jailedTwoWeeks}×`, -1); mark('14d', 'jailed', 'bad'); }
 
-        const activeTypes = CRIME_TYPES.filter((type) => shareOf(type) >= 0.05).length;
-        if (activeTypes >= 3) points += add(`${activeTypes} types`, 1);
+        const activeTypes = CRIME_TYPES.filter((type) => shareOf(type) >= 0.05);
+        if (activeTypes.length >= 3) {
+            points += add(`${activeTypes.length} types`, 1);
+            activeTypes.forEach((type) => mark('14d', type, 'good'));
+        }
 
-        if (shareOf('theft') >= 0.5) points += add(`Theft ${pct('theft')}`, 1);
+        if (shareOf('theft') >= 0.5) { points += add(`Theft ${pct('theft')}`, 1); mark('14d', 'theft', 'good'); }
 
         const lowValueType = ['fraud', 'vandalism'].find((type) => shareOf(type) >= 0.5);
-        if (lowValueType) points += add(`${STAT_LABELS[lowValueType]} ${pct(lowValueType)}`, -1);
+        if (lowValueType) { points += add(`${STAT_LABELS[lowValueType]} ${pct(lowValueType)}`, -1); mark('14d', lowValueType, 'bad'); }
 
         let score = Math.min(5, Math.max(1, points + 1));
-        if (gained('jailed', weekAgo) > 0) { score = 1; add('Jailed in 7d', 'cap'); }
-        return { score, reasons };
+        if (gained('jailed', weekAgo) > 0) { score = 1; add('Jailed in 7d', 'cap'); mark('7d', 'jailed', 'bad'); }
+        return { score, reasons, marks };
     }
 
     // ─── Display helpers ──────────────────────────────────────────────────────
     function formatNumber(n) {
         return n == null ? '—' : Number(n).toLocaleString();
-    }
-
-    // Shows how much a stat went up (these stats never go down). Only jail and total crimes
-    // are coloured: any jail is red; total crimes by activity level (thresholds double for 14d).
-    function formatChange(stat, current, past, days) {
-        if (current == null || past == null) return '';
-        const change = current - past;
-        let color = COLORS.muted;
-        if (stat === 'jailed' && change > 0) color = COLORS.red;
-        if (stat === 'crimes') {
-            const scale = days / 7;
-            color = change >= 250 * scale ? COLORS.green : change >= 125 * scale ? COLORS.amber : COLORS.red;
-        }
-        return `<span class="af-change" style="color:${color}">+${formatNumber(change)}</span>`;
     }
 
     function buildReasonChips(reasons) {
@@ -194,21 +188,27 @@
         }).join('');
     }
 
-    // Each window cell shows the change, plus (for crime types) its share of all crimes in that window.
-    function buildStatsTable(now, weekAgo, twoWeeksAgo) {
-        const windowCell = (stat, past, days) => {
-            const crimesInWindow = (now.crimes ?? 0) - (past.crimes ?? 0);
-            const share = CRIME_TYPES.includes(stat) && crimesInWindow > 0 && now[stat] != null
-                ? ` <span class="af-share">(${Math.round(((now[stat] - (past[stat] ?? 0)) / crimesInWindow) * 100)}%)</span>` : '';
-            return now[stat] == null || past[stat] == null ? '—' : formatChange(stat, now[stat], past[stat], days) + share;
+    // Each window cell shows how much the stat went up (these stats never go down), plus for crime
+    // types their share of all crimes in that window. Cells that affected the score are coloured.
+    function buildStatsTable([now, weekAgo, twoWeeksAgo], marks) {
+        const TONE_COLORS = { good: COLORS.green, bad: COLORS.red };
+        const windowCell = (stat, past, window) => {
+            if (now[stat] == null || past[stat] == null) return '—';
+            const change = now[stat] - past[stat];
+            const crimesInWindow = now.crimes - past.crimes;
+            const share = CRIME_TYPES.includes(stat) && crimesInWindow > 0 ? ` (${Math.round((change / crimesInWindow) * 100)}%)` : '';
+            const color = TONE_COLORS[marks[window][stat]];
+            return color
+                ? `<span class="af-change af-marked" style="color:${color}">+${formatNumber(change)}${share}</span>`
+                : `<span class="af-change">+${formatNumber(change)}</span><span class="af-share">${share}</span>`;
         };
         const rows = ['jailed', 'crimes', ...CRIME_TYPES, 'nerverefills'].map((stat) => {
             const bold = stat === 'jailed' || stat === 'crimes' ? ' af-bold' : '';
             return `<tr>
                 <td class="af-stat-name${bold}">${STAT_LABELS[stat]}</td>
                 <td class="${bold}">${formatNumber(now[stat])}</td>
-                <td>${windowCell(stat, weekAgo, 7)}</td>
-                <td>${windowCell(stat, twoWeeksAgo, 14)}</td>
+                <td>${windowCell(stat, weekAgo, '7d')}</td>
+                <td>${windowCell(stat, twoWeeksAgo, '14d')}</td>
             </tr>`;
         }).join('');
 
@@ -254,7 +254,8 @@
             #af-panel .af-table tr:nth-child(even) td { background: ${COLORS.bgAlt}; }
             #af-panel .af-stat-name { font-weight: bold; color: #bbb; }
             #af-panel .af-bold { color: #fff; font-weight: bold; }
-            #af-panel .af-change { font-size: 12px; }
+            #af-panel .af-change { font-size: 12px; color: ${COLORS.muted}; }
+            #af-panel .af-marked { font-weight: bold; }
             #af-panel .af-share { color: ${COLORS.muted}; font-size: 11px; }
             #af-panel .af-spinner { display: inline-block; width: 12px; height: 12px; border: 2px solid #555; border-top-color: ${COLORS.accent};
                 border-radius: 50%; animation: af-spin 0.7s linear infinite; vertical-align: middle; margin-right: 6px; }
@@ -314,7 +315,7 @@
         }
         status.hidden = true;
 
-        const { score, reasons } = scoreTarget(...entry.snapshots);
+        const { score, reasons, marks } = scoreTarget(...entry.snapshots);
         const { label, color } = SCORE_STYLES[score];
         const textColor = score === 3 || score === 4 ? '#1a1a1a' : '#fff';
         const minutesOld = Math.floor((Date.now() - entry.savedAt) / 60000);
@@ -325,7 +326,7 @@
             </div>
             <div class="af-meta"><span>${fromCache ? 'Cached · ' : ''}${minutesOld < 1 ? 'just now' : `${minutesOld} min ago`}</span>
                 <button type="button" class="af-refresh">↻ Refresh</button></div>
-            ${buildStatsTable(...entry.snapshots)}`;
+            ${buildStatsTable(entry.snapshots, marks)}`;
         result.querySelector('.af-refresh').addEventListener('click', () => analyze(playerId, apiKey, panel, true));
 
         const pill = panel.querySelector('.af-pill');
