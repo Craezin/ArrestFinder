@@ -2,7 +2,7 @@
 // @name         ArrestFinder
 // @author       Sin_Vida (Craezin)
 // @namespace    https://www.torn.com/
-// @version      1.9.0
+// @version      1.9.1
 // @description  Scores a player as an arrest target from 1 (unlikely) to 5 (very likely) using their jail and crime stats over the last 14 days.
 // @match        https://www.torn.com/profiles.php*
 // @downloadURL  https://github.com/Craezin/ArrestFinder/raw/refs/heads/main/ArrestFinder.user.js
@@ -178,31 +178,32 @@
         const crimes = gained('crimes', since);
         const shareOf = (type) => crimes > 0 ? gained(type, since) / crimes : 0;
         const pct = (type) => `${Math.round(shareOf(type) * 100)}%`;
-        const reasons = [];   // { text, effect } — effect is +n / −n points, or 'cap'
-        const add = (text, effect) => { reasons.push({ text, effect }); return typeof effect === 'number' ? effect : 0; };
+        const reasons = [];   // { from, text, effect } — from is '7d'/'14d', effect is +n / −n points, or 'cap'
+        const add = (from, text, effect) => { reasons.push({ from, text, effect }); return typeof effect === 'number' ? effect : 0; };
 
         // Table cells that affected the score, e.g. marks['14d'].fraud = 'bad'. 'bad' always wins over 'good'.
         const marks = { '7d': {}, '14d': {} };
         const mark = (column, stat, tone) => { if (marks[column][stat] !== 'bad') marks[column][stat] = tone; };
 
-        let points = add(`${formatNumber(crimes)} crimes in ${window}`, volumeThresholds.filter((min) => crimes >= min).length);
+        let points = add(window, `${formatNumber(crimes)} Crimes`, volumeThresholds.filter((min) => crimes >= min).length);
         mark(window, 'crimes', points > 0 ? 'good' : 'bad');
 
-        if (jailedTwoWeeks > 0) { points += add(`Jailed ${jailedTwoWeeks}× · using 7d`, -1); mark('14d', 'jailed', 'bad'); }
+        if (jailedTwoWeeks > 0) { points += add('14d', `Jailed ${jailedTwoWeeks}×`, -1); mark('14d', 'jailed', 'bad'); }
 
         const activeTypes = CRIME_TYPES.filter((type) => shareOf(type) >= 0.05);
         if (activeTypes.length >= 3) {
-            points += add(`${activeTypes.length} types`, 1);
+            points += add(window, `${activeTypes.length} Types`, 1);
             activeTypes.forEach((type) => mark(window, type, 'good'));
         }
 
-        if (shareOf('theft') >= 0.5) { points += add(`Theft ${pct('theft')}`, 1); mark(window, 'theft', 'good'); }
+        if (shareOf('theft') >= 0.5) { points += add(window, `Theft ${pct('theft')}`, 1); mark(window, 'theft', 'good'); }
 
         const lowValueType = ['fraud', 'vandalism'].find((type) => shareOf(type) >= 0.5);
-        if (lowValueType) { points += add(`${STAT_LABELS[lowValueType]} ${pct(lowValueType)}`, -1); mark(window, lowValueType, 'bad'); }
+        if (lowValueType) { points += add(window, `${STAT_LABELS[lowValueType]} ${pct(lowValueType)}`, -1); mark(window, lowValueType, 'bad'); }
 
         let score = Math.min(5, Math.max(1, points + 1));
-        if (gained('jailed', weekAgo) > 0) { score = 1; add('Jailed in 7d', 'cap'); mark('7d', 'jailed', 'bad'); }
+        const jailedWeek = gained('jailed', weekAgo);
+        if (jailedWeek > 0) { score = 1; add('7d', `Jailed ${jailedWeek}×`, 'cap'); mark('7d', 'jailed', 'bad'); }
         return { score, reasons, marks };
     }
 
@@ -212,10 +213,10 @@
     }
 
     function buildReasonChips(reasons) {
-        return reasons.map(({ text, effect }) => {
+        return reasons.map(({ from, text, effect }) => {
             const label = effect === 'cap' ? 'cap 1' : effect > 0 ? `+${effect}` : effect < 0 ? `−${-effect}` : '+0';
             const color = effect === 'cap' || effect < 0 ? COLORS.red : effect > 0 ? COLORS.green : COLORS.muted;
-            return `<span class="af-chip">${text} <b style="color:${color}">${label}</b></span>`;
+            return `<span class="af-chip"><span class="af-chip-from">${from} |</span> ${text} <b style="color:${color}">${label}</b></span>`;
         }).join('');
     }
 
@@ -270,6 +271,7 @@
             #af-panel .af-reasons { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px; margin-top: 6px; }
             #af-panel .af-chip { font-size: 11px; font-weight: normal; color: ${COLORS.text}; background: #ffffff14;
                 border-radius: 10px; padding: 2px 8px; white-space: nowrap; }
+            #af-panel .af-chip-from { color: ${COLORS.muted}; }
             #af-panel .af-meta { display: flex; justify-content: flex-end; align-items: center; gap: 8px;
                 font-size: 11px; color: ${COLORS.muted}; margin: -4px 0 6px; }
             #af-panel .af-refresh { all: unset; color: ${COLORS.accent}; cursor: pointer; font-size: 11px; }
