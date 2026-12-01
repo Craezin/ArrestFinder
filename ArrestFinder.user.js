@@ -2,7 +2,7 @@
 // @name         ArrestFinder
 // @author       Sin_Vida (Craezin)
 // @namespace    https://www.torn.com/
-// @version      1.5.0
+// @version      1.5.1
 // @description  Scores a player as an arrest target from 1 (unlikely) to 5 (very likely) using their jail and crime stats over the last 14 days.
 // @match        https://www.torn.com/profiles.php*
 // @downloadURL  https://github.com/Craezin/ArrestFinder/raw/refs/heads/main/ArrestFinder.user.js
@@ -189,7 +189,8 @@
     }
 
     // Each window cell shows how much the stat went up (these stats never go down), plus for crime
-    // types their share of all crimes in that window. Cells that affected the score are coloured.
+    // types their share of all crimes in that window.
+    // Colours: green/red = changed the score (red wins), amber = went up, grey = no change.
     function buildStatsTable([now, weekAgo, twoWeeksAgo], marks) {
         const TONE_COLORS = { good: COLORS.green, bad: COLORS.red };
         const windowCell = (stat, past, window) => {
@@ -197,10 +198,9 @@
             const change = now[stat] - past[stat];
             const crimesInWindow = now.crimes - past.crimes;
             const share = CRIME_TYPES.includes(stat) && crimesInWindow > 0 ? ` (${Math.round((change / crimesInWindow) * 100)}%)` : '';
-            const color = TONE_COLORS[marks[window][stat]];
-            return color
-                ? `<span class="af-change af-marked" style="color:${color}">+${formatNumber(change)}${share}</span>`
-                : `<span class="af-change">+${formatNumber(change)}</span><span class="af-share">${share}</span>`;
+            const scoreColor = TONE_COLORS[marks[window][stat]];
+            const color = scoreColor ?? (change > 0 ? COLORS.amber : COLORS.muted);
+            return `<span class="af-change${scoreColor ? ' af-marked' : ''}" style="color:${color}">+${formatNumber(change)}${share}</span>`;
         };
         const rows = ['jailed', 'crimes', ...CRIME_TYPES, 'nerverefills'].map((stat) => {
             const bold = stat === 'jailed' || stat === 'crimes' ? ' af-bold' : '';
@@ -254,9 +254,8 @@
             #af-panel .af-table tr:nth-child(even) td { background: ${COLORS.bgAlt}; }
             #af-panel .af-stat-name { font-weight: bold; color: #bbb; }
             #af-panel .af-bold { color: #fff; font-weight: bold; }
-            #af-panel .af-change { font-size: 12px; color: ${COLORS.muted}; }
+            #af-panel .af-change { font-size: 12px; }
             #af-panel .af-marked { font-weight: bold; }
-            #af-panel .af-share { color: ${COLORS.muted}; font-size: 11px; }
             #af-panel .af-spinner { display: inline-block; width: 12px; height: 12px; border: 2px solid #555; border-top-color: ${COLORS.accent};
                 border-radius: 50%; animation: af-spin 0.7s linear infinite; vertical-align: middle; margin-right: 6px; }
             @keyframes af-spin { to { transform: rotate(360deg); } }
