@@ -2,7 +2,7 @@
 // @name         ArrestFinder
 // @author       Sin_Vida (Craezin)
 // @namespace    https://www.torn.com/
-// @version      1.7.0
+// @version      1.8.0
 // @description  Scores a player as an arrest target from 1 (unlikely) to 5 (very likely) using their jail and crime stats over the last 14 days.
 // @match        https://www.torn.com/profiles.php*
 // @downloadURL  https://github.com/Craezin/ArrestFinder/raw/refs/heads/main/ArrestFinder.user.js
@@ -126,16 +126,18 @@
     }
 
     // ─── Copy result for the Arrests sheet ───────────────────────────────────
-    // Tab-separated row in the Arrests tab's column order: Username, Level, Script Verdict,
-    // Times Jailed 7d/14d/1m, Total Crimes 7d/14d, Vandalism…Cybercrime 7d/14d, Result,
-    // then Nerve Refills 7d/14d. Level and 1m jail are left blank.
-    const SHEET_CRIME_TYPES = ['vandalism', 'theft', 'counterfeiting', 'fraud', 'illicitservices', 'cybercrime'];
+    // Each ✓/✗ copies one tab-separated row matching SHEET_HEADER (Level and 1m jail are
+    // left blank: the 3 API calls don't cover them). Result is always the last column.
+    const SHEET_HEADER = ['Username', 'Level', 'Script Verdict',
+        'Times Jailed (7d Δ)', 'Times Jailed (14d Δ)', 'Times Jailed (1m Δ)', 'Total Crimes (7d Δ)', 'Total Crimes (14d Δ)',
+        ...[...CRIME_TYPES, 'nerverefills'].flatMap((stat) => [`${STAT_LABELS[stat]} (7d Δ)`, `${STAT_LABELS[stat]} (14d Δ)`]),
+        'Result'];
 
     function buildSheetRow(playerName, verdict, [now, weekAgo, twoWeeksAgo], result) {
         const gained = (stat, since) => now[stat] == null || since[stat] == null ? '' : now[stat] - since[stat];
         const bothWindows = (stat) => [gained(stat, weekAgo), gained(stat, twoWeeksAgo)];
         return [playerName, '', verdict, ...bothWindows('jailed'), '', ...bothWindows('crimes'),
-            ...SHEET_CRIME_TYPES.flatMap(bothWindows), result, ...bothWindows('nerverefills')].join('\t');
+            ...[...CRIME_TYPES, 'nerverefills'].flatMap(bothWindows), result].join('\t');
     }
 
     // Tries each way of copying in turn. Returns false if the browser blocked all of them.
@@ -406,6 +408,11 @@
 
         if (HAS_GM.menu) {
             GM_registerMenuCommand('🔑 Set API Key', () => promptForKey(playerId));
+            GM_registerMenuCommand('📋 Copy Sheet Header', async () => {
+                alert(await copyToClipboard(SHEET_HEADER.join('\t'))
+                    ? 'ArrestFinder: Header row copied. Paste it into row 1 of your sheet.'
+                    : `ArrestFinder: Couldn't copy. Header row:\n\n${SHEET_HEADER.join(' | ')}`);
+            });
             GM_registerMenuCommand('🗑️ Clear API Key', () => {
                 if (!confirm('ArrestFinder: Clear the saved API key?')) return;
                 setApiKey('');
