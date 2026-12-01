@@ -2,7 +2,7 @@
 // @name         ArrestFinder
 // @author       Sin_Vida (Craezin)
 // @namespace    https://www.torn.com/
-// @version      1.4.0
+// @version      1.4.1
 // @description  Scores a player as an arrest target from 1 (unlikely) to 5 (very likely) using their jail and crime stats over the last 14 days.
 // @match        https://www.torn.com/profiles.php*
 // @downloadURL  https://github.com/Craezin/ArrestFinder/raw/refs/heads/main/ArrestFinder.user.js
@@ -195,26 +195,27 @@
         }).join('');
     }
 
+    // Each window cell shows the change, plus (for crime types) its share of all crimes in that window.
     function buildStatsTable(now, weekAgo, twoWeeksAgo) {
-        const crimes14 = (now.crimes ?? 0) - (twoWeeksAgo.crimes ?? 0);
-        const share = (stat) => {
-            if (!CRIME_TYPES.includes(stat) || crimes14 <= 0 || now[stat] == null) return '';
-            return `${Math.round(((now[stat] - (twoWeeksAgo[stat] ?? 0)) / crimes14) * 100)}%`;
+        const windowCell = (stat, past, days) => {
+            const crimesInWindow = (now.crimes ?? 0) - (past.crimes ?? 0);
+            const share = CRIME_TYPES.includes(stat) && crimesInWindow > 0 && now[stat] != null
+                ? ` <span class="af-share">(${Math.round(((now[stat] - (past[stat] ?? 0)) / crimesInWindow) * 100)}%)</span>` : '';
+            return now[stat] == null || past[stat] == null ? '—' : formatChange(stat, now[stat], past[stat], days) + share;
         };
         const rows = ['jailed', 'crimes', ...CRIME_TYPES, 'nerverefills'].map((stat) => {
             const bold = stat === 'jailed' || stat === 'crimes' ? ' af-bold' : '';
             return `<tr>
                 <td class="af-stat-name${bold}">${STAT_LABELS[stat]}</td>
                 <td class="${bold}">${formatNumber(now[stat])}</td>
-                <td>${formatNumber(weekAgo[stat])} ${formatChange(stat, now[stat], weekAgo[stat], 7)}</td>
-                <td>${formatNumber(twoWeeksAgo[stat])} ${formatChange(stat, now[stat], twoWeeksAgo[stat], 14)}</td>
-                <td class="af-share">${share(stat)}</td>
+                <td>${windowCell(stat, weekAgo, 7)}</td>
+                <td>${windowCell(stat, twoWeeksAgo, 14)}</td>
             </tr>`;
         }).join('');
 
         return `<div class="af-section-label">Stat Breakdown</div>
             <table class="af-table">
-                <thead><tr><th>Stat</th><th>Now</th><th>7d ago</th><th>14d ago</th><th>14d %</th></tr></thead>
+                <thead><tr><th>Stat</th><th>Now</th><th>7d %</th><th>14d %</th></tr></thead>
                 <tbody>${rows}</tbody>
             </table>`;
     }
@@ -254,8 +255,8 @@
             #af-panel .af-table tr:nth-child(even) td { background: ${COLORS.bgAlt}; }
             #af-panel .af-stat-name { font-weight: bold; color: #bbb; }
             #af-panel .af-bold { color: #fff; font-weight: bold; }
-            #af-panel .af-change { font-size: 11px; }
-            #af-panel .af-share { color: ${COLORS.muted}; text-align: right; }
+            #af-panel .af-change { font-size: 12px; }
+            #af-panel .af-share { color: ${COLORS.muted}; font-size: 11px; }
             #af-panel .af-spinner { display: inline-block; width: 12px; height: 12px; border: 2px solid #555; border-top-color: ${COLORS.accent};
                 border-radius: 50%; animation: af-spin 0.7s linear infinite; vertical-align: middle; margin-right: 6px; }
             @keyframes af-spin { to { transform: rotate(360deg); } }
