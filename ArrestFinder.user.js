@@ -2,8 +2,8 @@
 // @name         ArrestFinder
 // @author       Sin_Vida (Craezin)
 // @namespace    https://www.torn.com/
-// @version      1.1.15
-// @description  Analyzes a player's jailed & crime stats across three time windows to classify them as a Good, Potential, or Bad arrest target.
+// @version      1.2.0
+// @description  Analyzes a player's jailed & crime stats across three time windows to score them as an arrest target from 1 (unlikely) to 5 (very likely).
 // @match        https://www.torn.com/profiles.php*
 // @downloadURL  https://github.com/Craezin/ArrestFinder/raw/refs/heads/main/ArrestFinder.user.js
 // @updateURL    https://github.com/Craezin/ArrestFinder/raw/refs/heads/main/ArrestFinder.user.js
@@ -181,89 +181,63 @@
 
     // ─── Classification Logic ─────────────────────────────────────────────────
     /**
-     * Final verdict is the WORSE of the two individual signal verdicts.
-     * Precedence (worst → best): bad > potential > good
+     * Scores a target from 1 (worst) to 5 (best) using 14-day deltas.
+     * Weights come from the historical arrest database (149 targets).
      *
-     * ── JAILED SIGNAL ────────────────────────────────────────────────────────
-     *   GOOD      → jailed value is identical across all three snapshots
-     *               (player has not been jailed at all during the full 14-day window)
-     *   POTENTIAL → jailed(now) === jailed(7d) BUT differs from jailed(14d)
-     *               (no new jails in the last 7 days, but was jailed before that)
-     *   BAD       → jailed(now) !== jailed(7d)
-     *               (player was jailed within the last 7 days — actively getting caught)
+     *   14d crime volume   <400: 0 · 400–599: +1 · 600–799: +2 · 800–999: +3 · 1000+: +4
+     *   Jailed in 14d      −1
+     *   Variety            +1 if 3+ crime types each make up ≥5% of 14d crimes
+     *   Theft focus        +1 if theft is ≥50% of 14d crimes
+     *   Low-value focus    −1 if fraud or vandalism is ≥50% of 14d crimes
      *
-     * ── CRIMINAL OFFENSES SIGNAL ─────────────────────────────────────────────
-     *   Measures how many NEW offenses occurred in each window:
-     *     delta1wk = offenses(now) − offenses(1 week ago)   ← crimes in last 7 days
-     *     delta2wk = offenses(now) − offenses(2 weeks ago)  ← crimes in last 14 days
+     *   Points → score:  ≤0 → 1 · 1 → 2 · 2 → 3 · 3 → 4 · ≥4 → 5
+     *   Jailed in the last 7 days caps the score at 1 (actively getting caught).
      *
-     *   GOOD      → delta1wk >= 400  AND delta2wk >= 800
-     *               (high, consistent criminal activity — very active target)
-     *   BAD       → delta1wk <  250  OR  delta2wk <  500
-     *               (low activity in either window — target is dormant/inactive)
-     *   POTENTIAL → everything in between
-     *               (moderate activity; some risk the player may not be reliably active)
-     *               **BOOST**: Upgraded to GOOD if theft in last 7 days > 75% of crimes or illicit services > 50% of crimes
-     *                **Demote**: downgraded from good to potential if majority of crimes in fraud, cybercrime, vandalism
-     *
-     * ── COMBINED VERDICT ─────────────────────────────────────────────────────
-     *   The two signals are scored (good=2, potential=1, bad=0) and the lower
-     *   score wins, so a single BAD signal is enough to mark the target BAD.
-     *   A single POTENTIAL signal alongside a GOOD pulls the result to POTENTIAL.
-     *   Only when BOTH signals are GOOD is the final verdict GOOD.
+     * All shares are measured against the 14d crime delta, not lifetime totals.
      */
-    const SCORE = { good: 2, potential: 1, bad: 0 };
-    const SCORE_TO_VERDICT = ['bad', 'potential', 'good'];
+    const CRIME_TYPES = ['vandalism', 'theft', 'counterfeiting', 'fraud', 'illicitservices', 'cybercrime', 'extortion', 'illegalproduction'];
 
-    function classifyJailed(jailNow, jailDays7, jailDays14) {
-        if (jailNow === jailDays7 && jailNow === jailDays14) return 'good';
-        if (jailNow === jailDays7)                           return 'potential';
-        return 'bad';
-    }
-
-    function classifyOffenses(offNow, offDays7, offDays14) {
-        const delta1wk = offNow - offDays7;
-        const delta2wk = offNow - offDays14;
-
-        if (delta1wk >= 400 && delta2wk >= 800) return 'good';
-        if (delta1wk < 250 || delta2wk < 500) return 'bad';
-        return 'potential';
+    function delta(now, then, stat) {
+        return Math.max(0, (now[stat] ?? 0) - (then[stat] ?? 0));
     }
 
     function classify(statsNow, statsDays7, statsDays14) {
-        const jailNow    = statsNow['jailed']              ?? 0;
-        const jailDays7  = statsDays7['jailed']            ?? 0;
-        const jailDays14 = statsDays14['jailed']           ?? 0;
+        const reasons = [];
+        const crimes14 = delta(statsNow, statsDays14, 'criminaloffenses');
+        const jailed7  = delta(statsNow, statsDays7,  'jailed');
+        const jailed14 = delta(statsNow, statsDays14, 'jailed');
+        const share = (stat) => crimes14 > 0 ? delta(statsNow, statsDays14, stat) / crimes14 : 0;
 
-        const offNow     = statsNow['criminaloffenses']    ?? 0;
-        const offDays7   = statsDays7['criminaloffenses']  ?? 0;
-        const offDays14  = statsDays14['criminaloffenses'] ?? 0;
+        let points;
+        if      (crimes14 >= 1000) points = 4;
+        else if (crimes14 >= 800)  points = 3;
+        else if (crimes14 >= 600)  points = 2;
+        else if (crimes14 >= 400)  points = 1;
+        else                       points = 0;
+        reasons.push(`${fmtNum(crimes14)} crimes in 14d (+${points})`);
 
-        const theftDelta7d   = (statsNow['theft'] ?? 0) - (statsDays7['theft'] ?? 0);
-        const illicitDelta7d = (statsNow['illicitservices'] ?? 0) - (statsDays7['illicitservices'] ?? 0);
-        const fraudDelta7d   = (statsNow['fraud'] ?? 0) - (statsDays7['fraud'] ?? 0);
-        const vandalismDelta7d   = (statsNow['vandalism'] ?? 0) - (statsDays7['vandalism'] ?? 0);
-        const cybercrimeDelta7d   = (statsNow['cybercrime'] ?? 0) - (statsDays7['cybercrime'] ?? 0);
+        if (jailed14 > 0) { points -= 1; reasons.push(`Jailed ${jailed14}× in 14d (−1)`); }
 
-        const jailVerdict    = classifyJailed(jailNow, jailDays7, jailDays14);
-        let offenseVerdict = classifyOffenses(offNow, offDays7, offDays14);
+        const activeTypes = CRIME_TYPES.filter(t => share(t) >= 0.05).length;
+        if (activeTypes >= 3) { points += 1; reasons.push(`${activeTypes} crime types (+1)`); }
 
-        // Boost logic based on historical database: high-yield crimes convert potential targets to good
-        if (offenseVerdict === 'potential' && (theftDelta7d > (offDays7*0.75) || illicitDelta7d > (offDays7*0.5))) {
-            offenseVerdict = 'good';
-        }
-        // Lower Score due to less valued crimes
-        if (offenseVerdict === 'good' && (fraudDelta7d > (offDays7*0.75) || vandalismDelta7d > (offDays7*0.75) || cybercrimeDelta7d > (offDays7*0.75))) {
-            offenseVerdict = 'potential';
-        }
-        const minScore = Math.min(SCORE[jailVerdict], SCORE[offenseVerdict]);
-        return SCORE_TO_VERDICT[minScore];
+        if (share('theft') >= 0.5) { points += 1; reasons.push(`Theft-focused, ${Math.round(share('theft') * 100)}% (+1)`); }
+
+        const lowValue = ['fraud', 'vandalism'].find(t => share(t) >= 0.5);
+        if (lowValue) { points -= 1; reasons.push(`${lowValue === 'fraud' ? 'Fraud' : 'Vandalism'}-focused, ${Math.round(share(lowValue) * 100)}% (−1)`); }
+
+        let score = Math.min(5, Math.max(1, points + 1));
+        if (jailed7 > 0) { score = 1; reasons.push(`Jailed in last 7d (capped at 1)`); }
+
+        return { score, reasons };
     }
 
-    const VERDICT = {
-        good:      { label: '✅ Good Arrest Target',      color: COLORS.good },
-        potential: { label: '⚠️ Potential Arrest Target', color: COLORS.potential },
-        bad:       { label: '❌ Bad Arrest Target',        color: COLORS.bad },
+    const SCORE_STYLE = {
+        1: { label: 'Very unlikely', color: '#e74c3c' },
+        2: { label: 'Unlikely',      color: '#e67e22' },
+        3: { label: 'Possible',      color: '#f1c40f' },
+        4: { label: 'Likely',        color: '#7ed957' },
+        5: { label: 'Very likely',   color: '#2ecc71' },
     };
 
     // ─── Badge Builder ────────────────────────────────────────────────────────
@@ -285,17 +259,13 @@
         return badge;
     }
 
-    function updateBadge(badge, verdict) {
+    function updateBadge(badge, score) {
         if (!badge) return;
-        const BADGE_LABELS = {
-            good:      { text: 'Good Arrest',      bg: COLORS.good },
-            potential: { text: 'Potential Arrest',  bg: COLORS.potential },
-            bad:       { text: 'Bad Arrest',        bg: COLORS.bad },
-        };
-        const { text, bg } = BADGE_LABELS[verdict];
+        const { label, color } = SCORE_STYLE[score];
         const pill = badge.querySelector('.af-badge-pill');
-        pill.textContent = text;
-        pill.style.background = bg;
+        pill.textContent = `${score}/5 · ${label}`;
+        pill.style.background = color;
+        pill.style.color = score === 3 || score === 4 ? '#1a1a1a' : 'white';
         badge.style.display = 'block';
     }
 
@@ -400,6 +370,12 @@
                 font-size: 15px;
                 text-align: center;
                 border: 2px solid transparent;
+            }
+            #af-verdict-box .af-reasons {
+                font-size: 11px;
+                font-weight: normal;
+                color: ${COLORS.text};
+                margin-top: 4px;
             }
             #af-table-wrap {
                 display: none;
@@ -604,17 +580,18 @@
 
         const [statsNow, statsDays7, statsDays14] = results;
 
-        const verdict = classify(statsNow, statsDays7, statsDays14);
-        const { label, color } = VERDICT[verdict];
+        const { score, reasons } = classify(statsNow, statsDays7, statsDays14);
+        const { label, color } = SCORE_STYLE[score];
 
-        updateBadge(badge, verdict);
+        updateBadge(badge, score);
 
         verdictBox.style.display = 'block';
         verdictBox.style.background = color + '22';
         verdictBox.style.borderColor = color;
         verdictBox.style.color = color;
 
-        verdictBox.innerHTML = label;
+        verdictBox.innerHTML = `Arrest score ${score}/5 · ${label}`
+            + `<div class="af-reasons">${reasons.join(' · ')}</div>`;
 
         tableWrap.style.display = 'block';
         tableWrap.innerHTML = buildResultTable(statsNow, statsDays7, statsDays14);
