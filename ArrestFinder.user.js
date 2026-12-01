@@ -2,16 +2,16 @@
 // @name         ArrestFinder
 // @author       Sin_Vida (Craezin)
 // @namespace    https://www.torn.com/
-// @version      1.2.0
-// @description  Analyzes a player's jailed & crime stats across three time windows to score them as an arrest target from 1 (unlikely) to 5 (very likely).
+// @version      1.2.1
+// @description  Scores a player as an arrest target from 1 (unlikely) to 5 (very likely) using their jail and crime stats over the last 14 days.
 // @match        https://www.torn.com/profiles.php*
 // @downloadURL  https://github.com/Craezin/ArrestFinder/raw/refs/heads/main/ArrestFinder.user.js
 // @updateURL    https://github.com/Craezin/ArrestFinder/raw/refs/heads/main/ArrestFinder.user.js
 // @grant        GM_getValue
 // @grant        GM_setValue
+// @grant        GM_deleteValue
 // @grant        GM_xmlhttpRequest
 // @grant        GM_registerMenuCommand
-// @grant        GM_deleteValue
 // @connect      api.torn.com
 // @run-at       document-idle
 // ==/UserScript==
@@ -19,220 +19,24 @@
 (function () {
     'use strict';
 
-    // ─── Constants ────────────────────────────────────────────────────────────
-    const SCRIPT_KEY   = 'arrestfinder_apikey';
-    const STATS_PARAM  = 'jailed,nerverefills,vandalism,theft,counterfeiting,fraud,illicitservices,cybercrime,extortion,illegalproduction';
-    const COMMENT      = 'ArrestFinder';
+    // ─── Settings ─────────────────────────────────────────────────────────────
+    const API_KEY_STORAGE = 'arrestfinder_apikey';
+    const DAY_SECONDS     = 24 * 60 * 60;
+    const CRIME_TYPES     = ['vandalism', 'theft', 'counterfeiting', 'fraud', 'illicitservices', 'cybercrime', 'extortion', 'illegalproduction'];
+    const REQUESTED_STATS = ['jailed', 'nerverefills', ...CRIME_TYPES];
 
-    const COLORS = {
-        good:      '#2ecc71',   // green
-        potential: '#f39c12',   // amber
-        bad:       '#e74c3c',   // red
-        border:    '#3d3d3d',
-        bg:        '#1a1a1a',
-        bgAlt:     '#252525',
-        text:      '#e0e0e0',
-        muted:     '#888',
-        accent:    '#3498db',
-        header:    '#2c2c2c',
+    const STAT_LABELS = {
+        jailed: 'Times Jailed', crimes: 'Criminal Offenses', vandalism: 'Vandalism', theft: 'Theft',
+        counterfeiting: 'Counterfeiting', fraud: 'Fraud', illicitservices: 'Illicit Services', cybercrime: 'Cybercrime',
+        extortion: 'Extortion', illegalproduction: 'Illegal Production', nerverefills: 'Nerve Refills',
     };
 
-    // ─── Helpers ──────────────────────────────────────────────────────────────
-    function getTargetUserId() {
-        const params = new URLSearchParams(window.location.search);
-        return params.get('XID') || params.get('xid');
-    }
+    const COLORS = {
+        green: '#2ecc71', amber: '#f39c12', red: '#e74c3c', accent: '#3498db',
+        text: '#e0e0e0', muted: '#888', border: '#3d3d3d', bg: '#1a1a1a', bgAlt: '#252525', header: '#2c2c2c',
+    };
 
-    function nowTs()           { return Math.floor(Date.now() / 1000); }
-    function sevenDaysAgoTs()  { return nowTs() - 7 * 24 * 60 * 60; }
-    function fourteenDaysAgoTs() { return nowTs() - 14 * 24 * 60 * 60; }
-
-    // ─── GM_* Compatibility Shims ─────────────────────────────────────────────
-    const HAS_GM_GET    = typeof GM_getValue          === 'function';
-    const HAS_GM_SET    = typeof GM_setValue          === 'function';
-    const HAS_GM_DEL    = typeof GM_deleteValue       === 'function';
-    const HAS_GM_MENU   = typeof GM_registerMenuCommand === 'function';
-    const HAS_GM_XHR    = typeof GM_xmlhttpRequest    === 'function';
-
-    function getSavedKey() {
-        if (HAS_GM_GET) return GM_getValue(SCRIPT_KEY, '');
-        try { return sessionStorage.getItem(SCRIPT_KEY) || ''; } catch { return ''; }
-    }
-    function saveKey(k) {
-        const v = k.trim();
-        if (HAS_GM_SET) { GM_setValue(SCRIPT_KEY, v); return; }
-        try { sessionStorage.setItem(SCRIPT_KEY, v); } catch { /* silent */ }
-    }
-    function deleteKey() {
-        if (HAS_GM_DEL) { GM_deleteValue(SCRIPT_KEY); return; }
-        try { sessionStorage.removeItem(SCRIPT_KEY); } catch { /* silent */ }
-    }
-
-    // ─── Tampermonkey Menu Commands ───────────────────────────────────────────
-    function registerMenuCommands() {
-        if (!HAS_GM_MENU) return;
-
-        GM_registerMenuCommand('🔑 Set API Key', () => {
-            const current = getSavedKey();
-            const input = prompt(
-                'ArrestFinder — Enter your Torn API v2 key:\n(Leave blank and click OK to clear the saved key)',
-                current
-            );
-            if (input === null) return;
-            const trimmed = input.trim();
-            if (trimmed === '') {
-                deleteKey();
-                alert('ArrestFinder: API key cleared.');
-            } else {
-                saveKey(trimmed);
-                alert('ArrestFinder: API key saved successfully.');
-            }
-            const statusEl = document.getElementById('af-status');
-            if (statusEl) updateKeyStatus(statusEl);
-        });
-
-        GM_registerMenuCommand('🗑️ Clear API Key', () => {
-            if (!confirm('ArrestFinder: Clear the saved API key?')) return;
-            deleteKey();
-            alert('ArrestFinder: API key cleared.');
-            const statusEl = document.getElementById('af-status');
-            if (statusEl) updateKeyStatus(statusEl);
-        });
-    }
-
-    function updateKeyStatus(statusEl) {
-        const key = getSavedKey();
-        if (key) {
-            statusEl.style.display = 'none';
-            statusEl.innerHTML = '';
-        } else {
-            statusEl.style.display = 'block';
-            const hint = HAS_GM_MENU
-                ? ' — open the <strong>Tampermonkey menu</strong> to add one.'
-                : '';
-            statusEl.innerHTML = `<span style="color:#e74c3c;">⚠ API Key Missing</span>${hint}`;
-        }
-    }
-
-    function buildUrl(userId, apiKey, timestamp) {
-        return `https://api.torn.com/v2/user/${userId}/personalstats?stat=${STATS_PARAM}&timestamp=${timestamp}&comment=${COMMENT}&key=${apiKey}`;
-    }
-
-    function parseStats(json) {
-        const out = {};
-        const list = json?.personalstats ?? [];
-        for (const item of list) {
-            out[item.name] = item.value;
-        }
-        
-        // Calculate criminaloffenses manually by summing up all specific crime types
-        out['criminaloffenses'] = (out['vandalism'] ?? 0) +
-                                  (out['theft'] ?? 0) +
-                                  (out['counterfeiting'] ?? 0) +
-                                  (out['fraud'] ?? 0) +
-                                  (out['illicitservices'] ?? 0) +
-                                  (out['cybercrime'] ?? 0) +
-                                  (out['extortion'] ?? 0) +
-                                  (out['illegalproduction'] ?? 0);
-        
-        return out;
-    }
-
-    if (typeof document.currentScript === 'undefined') {
-        Object.defineProperty(document, 'currentScript', { value: null, configurable: true });
-    }
-
-    function fetchGM(url) {
-        if (HAS_GM_XHR) {
-            return new Promise((resolve, reject) => {
-                GM_xmlhttpRequest({
-                    method: 'GET',
-                    url,
-                    onload(r) {
-                        try { resolve(JSON.parse(r.responseText)); }
-                        catch (e) { reject(new Error('JSON parse error')); }
-                    },
-                    onerror() { reject(new Error('Network error')); },
-                });
-            });
-        }
-        return new Promise((resolve, reject) => {
-            const xhr = new XMLHttpRequest();
-            xhr.open('GET', url, true);
-            xhr.onload = () => {
-                if (xhr.status >= 200 && xhr.status < 300) {
-                    try { resolve(JSON.parse(xhr.responseText)); }
-                    catch (e) { reject(new Error('JSON parse error')); }
-                } else {
-                    reject(new Error(`HTTP ${xhr.status}`));
-                }
-            };
-            xhr.onerror = () => reject(new Error('Network error'));
-            xhr.ontimeout = () => reject(new Error('Request timed out'));
-            xhr.timeout = 15000;
-            xhr.send();
-        });
-    }
-
-    function fmtNum(n) {
-        if (n == null) return '—';
-        return Number(n).toLocaleString();
-    }
-
-    // ─── Classification Logic ─────────────────────────────────────────────────
-    /**
-     * Scores a target from 1 (worst) to 5 (best) using 14-day deltas.
-     * Weights come from the historical arrest database (149 targets).
-     *
-     *   14d crime volume   <400: 0 · 400–599: +1 · 600–799: +2 · 800–999: +3 · 1000+: +4
-     *   Jailed in 14d      −1
-     *   Variety            +1 if 3+ crime types each make up ≥5% of 14d crimes
-     *   Theft focus        +1 if theft is ≥50% of 14d crimes
-     *   Low-value focus    −1 if fraud or vandalism is ≥50% of 14d crimes
-     *
-     *   Points → score:  ≤0 → 1 · 1 → 2 · 2 → 3 · 3 → 4 · ≥4 → 5
-     *   Jailed in the last 7 days caps the score at 1 (actively getting caught).
-     *
-     * All shares are measured against the 14d crime delta, not lifetime totals.
-     */
-    const CRIME_TYPES = ['vandalism', 'theft', 'counterfeiting', 'fraud', 'illicitservices', 'cybercrime', 'extortion', 'illegalproduction'];
-
-    function delta(now, then, stat) {
-        return Math.max(0, (now[stat] ?? 0) - (then[stat] ?? 0));
-    }
-
-    function classify(statsNow, statsDays7, statsDays14) {
-        const reasons = [];
-        const crimes14 = delta(statsNow, statsDays14, 'criminaloffenses');
-        const jailed7  = delta(statsNow, statsDays7,  'jailed');
-        const jailed14 = delta(statsNow, statsDays14, 'jailed');
-        const share = (stat) => crimes14 > 0 ? delta(statsNow, statsDays14, stat) / crimes14 : 0;
-
-        let points;
-        if      (crimes14 >= 1000) points = 4;
-        else if (crimes14 >= 800)  points = 3;
-        else if (crimes14 >= 600)  points = 2;
-        else if (crimes14 >= 400)  points = 1;
-        else                       points = 0;
-        reasons.push(`${fmtNum(crimes14)} crimes in 14d (+${points})`);
-
-        if (jailed14 > 0) { points -= 1; reasons.push(`Jailed ${jailed14}× in 14d (−1)`); }
-
-        const activeTypes = CRIME_TYPES.filter(t => share(t) >= 0.05).length;
-        if (activeTypes >= 3) { points += 1; reasons.push(`${activeTypes} crime types (+1)`); }
-
-        if (share('theft') >= 0.5) { points += 1; reasons.push(`Theft-focused, ${Math.round(share('theft') * 100)}% (+1)`); }
-
-        const lowValue = ['fraud', 'vandalism'].find(t => share(t) >= 0.5);
-        if (lowValue) { points -= 1; reasons.push(`${lowValue === 'fraud' ? 'Fraud' : 'Vandalism'}-focused, ${Math.round(share(lowValue) * 100)}% (−1)`); }
-
-        let score = Math.min(5, Math.max(1, points + 1));
-        if (jailed7 > 0) { score = 1; reasons.push(`Jailed in last 7d (capped at 1)`); }
-
-        return { score, reasons };
-    }
-
-    const SCORE_STYLE = {
+    const SCORE_STYLES = {
         1: { label: 'Very unlikely', color: '#e74c3c' },
         2: { label: 'Unlikely',      color: '#e67e22' },
         3: { label: 'Possible',      color: '#f1c40f' },
@@ -240,434 +44,266 @@
         5: { label: 'Very likely',   color: '#2ecc71' },
     };
 
-    // ─── Badge Builder ────────────────────────────────────────────────────────
-    function buildBadge() {
-        const badge = document.createElement('div');
-        badge.id = 'af-badge';
-        badge.style.display = 'none';
-        badge.innerHTML = `
-            <span class="af-badge-label">Arrest:</span><span class="af-badge-pill">…</span>
-        `;
-        return badge;
+    // ─── Storage & network (GM_* with fallbacks for TornPDA) ──────────────────
+    const HAS_GM = {
+        get: typeof GM_getValue === 'function', set: typeof GM_setValue === 'function', del: typeof GM_deleteValue === 'function',
+        xhr: typeof GM_xmlhttpRequest === 'function', menu: typeof GM_registerMenuCommand === 'function',
+    };
+
+    // Some mobile userscript engines (e.g. TornPDA) don't define document.currentScript.
+    if (typeof document.currentScript === 'undefined') {
+        Object.defineProperty(document, 'currentScript', { value: null, configurable: true });
     }
 
-    function injectBadge() {
-        if (document.getElementById('af-badge')) return null;
-        const badge = buildBadge();
-        const container = document.querySelector('div.content-title.m-bottom10');
-        container.appendChild(badge);
-        return badge;
+    function getApiKey() {
+        if (HAS_GM.get) return GM_getValue(API_KEY_STORAGE, '');
+        try { return sessionStorage.getItem(API_KEY_STORAGE) || ''; } catch { return ''; }
     }
 
-    function updateBadge(badge, score) {
-        if (!badge) return;
-        const { label, color } = SCORE_STYLE[score];
-        const pill = badge.querySelector('.af-badge-pill');
-        pill.textContent = `${score}/5 · ${label}`;
-        pill.style.background = color;
-        pill.style.color = score === 3 || score === 4 ? '#1a1a1a' : 'white';
-        badge.style.display = 'block';
+    function setApiKey(key) {
+        if (!key) {
+            if (HAS_GM.del) GM_deleteValue(API_KEY_STORAGE);
+            else try { sessionStorage.removeItem(API_KEY_STORAGE); } catch { /* storage unavailable */ }
+        } else if (HAS_GM.set) {
+            GM_setValue(API_KEY_STORAGE, key);
+        } else {
+            try { sessionStorage.setItem(API_KEY_STORAGE, key); } catch { /* storage unavailable */ }
+        }
     }
 
-    // ─── UI Builders ──────────────────────────────────────────────────────────
+    function fetchJson(url) {
+        return new Promise((resolve, reject) => {
+            const parse = (text) => { try { resolve(JSON.parse(text)); } catch { reject(new Error('JSON parse error')); } };
+            if (HAS_GM.xhr) {
+                GM_xmlhttpRequest({ method: 'GET', url, timeout: 15000,
+                    onload: (res) => parse(res.responseText),
+                    onerror: () => reject(new Error('Network error')),
+                    ontimeout: () => reject(new Error('Request timed out')) });
+                return;
+            }
+            const xhr = new XMLHttpRequest();
+            xhr.open('GET', url, true);
+            xhr.timeout = 15000;
+            xhr.onload = () => (xhr.status >= 200 && xhr.status < 300) ? parse(xhr.responseText) : reject(new Error(`HTTP ${xhr.status}`));
+            xhr.onerror = () => reject(new Error('Network error'));
+            xhr.ontimeout = () => reject(new Error('Request timed out'));
+            xhr.send();
+        });
+    }
+
+    // Fetches a player's stats as they were `daysAgo` days ago (0 = now).
+    async function fetchStats(playerId, apiKey, daysAgo) {
+        const timestamp = Math.floor(Date.now() / 1000) - daysAgo * DAY_SECONDS;
+        const url = `https://api.torn.com/v2/user/${playerId}/personalstats`
+            + `?stat=${REQUESTED_STATS.join(',')}&timestamp=${timestamp}&comment=ArrestFinder&key=${apiKey}`;
+        const json = await fetchJson(url);
+        if (json.error) throw new Error(`API error ${json.error.code}: ${json.error.error}`);
+
+        const stats = {};
+        for (const { name, value } of json.personalstats ?? []) stats[name] = value;
+        stats.crimes = CRIME_TYPES.reduce((total, type) => total + (stats[type] ?? 0), 0);
+        return stats;
+    }
+
+    // ─── Scoring ──────────────────────────────────────────────────────────────
+    /**
+     * Scores a target from 1 (worst) to 5 (best), based on 149 historical arrests.
+     *
+     *   Crimes in 14d     <400: 0 · 400–599: +1 · 600–799: +2 · 800–999: +3 · 1000+: +4
+     *   Jailed in 14d     −1
+     *   Variety           +1 if 3+ crime types each make up ≥5% of 14d crimes
+     *   Theft focus       +1 if theft is ≥50% of 14d crimes
+     *   Low-value focus   −1 if fraud or vandalism is ≥50% of 14d crimes
+     *
+     *   Score = points + 1, clamped to 1–5. Jailed in the last 7 days caps it at 1.
+     */
+    function scoreTarget(now, weekAgo, twoWeeksAgo) {
+        const gained = (stat, since) => Math.max(0, (now[stat] ?? 0) - (since[stat] ?? 0));
+        const crimes = gained('crimes', twoWeeksAgo);
+        const shareOf = (type) => crimes > 0 ? gained(type, twoWeeksAgo) / crimes : 0;
+        const pct = (type) => `${Math.round(shareOf(type) * 100)}%`;
+        const reasons = [];
+
+        let points = [400, 600, 800, 1000].filter((min) => crimes >= min).length;
+        reasons.push(`${formatNumber(crimes)} crimes in 14d (+${points})`);
+
+        const jailedTwoWeeks = gained('jailed', twoWeeksAgo);
+        if (jailedTwoWeeks > 0) { points--; reasons.push(`Jailed ${jailedTwoWeeks}× in 14d (−1)`); }
+
+        const activeTypes = CRIME_TYPES.filter((type) => shareOf(type) >= 0.05).length;
+        if (activeTypes >= 3) { points++; reasons.push(`${activeTypes} crime types (+1)`); }
+
+        if (shareOf('theft') >= 0.5) { points++; reasons.push(`Theft-focused, ${pct('theft')} (+1)`); }
+
+        const lowValueType = ['fraud', 'vandalism'].find((type) => shareOf(type) >= 0.5);
+        if (lowValueType) { points--; reasons.push(`${STAT_LABELS[lowValueType]}-focused, ${pct(lowValueType)} (−1)`); }
+
+        let score = Math.min(5, Math.max(1, points + 1));
+        if (gained('jailed', weekAgo) > 0) { score = 1; reasons.push('Jailed in last 7d (capped at 1)'); }
+        return { score, reasons };
+    }
+
+    // ─── Display helpers ──────────────────────────────────────────────────────
+    function formatNumber(n) {
+        return n == null ? '—' : Number(n).toLocaleString();
+    }
+
+    // Shows how much a stat changed. Jail increases are red; crime increases are
+    // coloured by how active they are for the window (thresholds double for 14d).
+    function formatChange(stat, current, past, days) {
+        if (current == null || past == null) return '';
+        const change = current - past;
+        if (change === 0) return '<span class="af-change" style="color:' + COLORS.muted + '">±0</span>';
+
+        let color;
+        if (stat === 'jailed') color = change > 0 ? COLORS.red : COLORS.green;
+        else {
+            const scale = days / 7;
+            color = change >= 250 * scale ? COLORS.green : change >= 125 * scale ? COLORS.amber : COLORS.red;
+        }
+        return `<span class="af-change" style="color:${color}">${change > 0 ? '+' : ''}${formatNumber(change)}</span>`;
+    }
+
+    function buildStatsTable(now, weekAgo, twoWeeksAgo) {
+        const rows = ['jailed', 'crimes', ...CRIME_TYPES, 'nerverefills'].map((stat) => {
+            const bold = stat === 'jailed' ? ' class="af-bold"' : '';
+            return `<tr>
+                <td class="af-stat-name${stat === 'jailed' ? ' af-bold' : ''}">${STAT_LABELS[stat]}</td>
+                <td${bold}>${formatNumber(now[stat])}</td>
+                <td>${formatNumber(weekAgo[stat])} ${formatChange(stat, now[stat], weekAgo[stat], 7)}</td>
+                <td>${formatNumber(twoWeeksAgo[stat])} ${formatChange(stat, now[stat], twoWeeksAgo[stat], 14)}</td>
+            </tr>`;
+        }).join('');
+
+        return `<div class="af-section-label">Stat Breakdown</div>
+            <table class="af-table">
+                <thead><tr><th>Stat</th><th>Now</th><th>7 Days Ago</th><th>14 Days Ago</th></tr></thead>
+                <tbody>${rows}</tbody>
+            </table>`;
+    }
+
     function injectStyles() {
         const style = document.createElement('style');
         style.textContent = `
-            #af-panel {
-                font-family: inherit;
-                font-size: 13px;
-                background: ${COLORS.bg};
-                border: 1px solid ${COLORS.border};
-                border-radius: 6px;
-                margin: 10px 0 0 0;
-                color: ${COLORS.text};
-                overflow: hidden;
-                width: 100%;
-                clear: both;
-                box-sizing: border-box;
-                display: block;
-            }
-            #af-panel .af-header {
-                background: ${COLORS.header};
-                padding: 8px 12px;
-                display: flex;
-                align-items: center;
-                justify-content: space-between;
-                border-bottom: 1px solid ${COLORS.border};
-                cursor: pointer;
-                user-select: none;
-            }
-            #af-panel .af-header-title {
-                font-weight: bold;
-                font-size: 13px;
-                letter-spacing: 0.4px;
-                color: ${COLORS.accent};
-                display: flex;
-                align-items: center;
-                gap: 6px;
-            }
-            #af-panel .af-toggle-icon {
-                font-size: 11px;
-                color: ${COLORS.muted};
-                transition: transform 0.2s;
-            }
-            #af-panel.af-collapsed .af-toggle-icon {
-                transform: rotate(-90deg);
-            }
-            #af-panel.af-collapsed #af-body {
-                display: none;
-            }
-            #af-body {
-                padding: 10px 12px;
-            }
-            #af-badge {
-                display: inline-block;
-                clear: both;
-                margin: 5px 0;
-                font-size: 12px;
-                font-weight: bold;
-                font-family: inherit;
-            }
-            #af-badge .af-badge-label {
-                font-weight: bold;
-                margin-right: 6px;
-            }
-            #af-badge .af-badge-pill {
-                display: inline-block;
-                color: white;
-                font-weight: bold;
-                padding: 2px 6px;
-                border-radius: 4px;
-                font-size: 12px;
-            }
-            .af-set-key-btn {
-                margin-left: 8px;
-                background: ${COLORS.accent};
-                color: #fff;
-                border: none;
-                padding: 3px 10px;
-                border-radius: 4px;
-                font-size: 12px;
-                font-weight: bold;
-                cursor: pointer;
-                vertical-align: middle;
-                transition: background 0.15s;
-            }
-            .af-set-key-btn:hover { background: #217dbb; }
-            #af-status {
-                color: ${COLORS.muted};
-                font-size: 12px;
-                margin-bottom: 8px;
-                min-height: 16px;
-                display: none;
-            }
-            #af-verdict-box {
-                display: none;
-                border-radius: 5px;
-                padding: 10px 14px;
-                margin-bottom: 10px;
-                font-weight: bold;
-                font-size: 15px;
-                text-align: center;
-                border: 2px solid transparent;
-            }
-            #af-verdict-box .af-reasons {
-                font-size: 11px;
-                font-weight: normal;
-                color: ${COLORS.text};
-                margin-top: 4px;
-            }
-            #af-table-wrap {
-                display: none;
-            }
-            .af-table {
-                width: 100%;
-                border-collapse: collapse;
-                font-size: 12px;
-            }
-            .af-table th {
-                background: ${COLORS.bgAlt};
-                color: ${COLORS.muted};
-                font-weight: bold;
-                text-align: left;
-                padding: 5px 8px;
-                border-bottom: 1px solid ${COLORS.border};
-                text-transform: uppercase;
-                font-size: 10px;
-                letter-spacing: 0.5px;
-            }
-            .af-table td {
-                padding: 5px 8px;
-                border-bottom: 1px solid #2a2a2a;
-                color: ${COLORS.text};
-                vertical-align: middle;
-            }
-            .af-table tr:last-child td { border-bottom: none; }
-            .af-table tr:nth-child(even) td { background: ${COLORS.bgAlt}; }
-            .af-stat-name { font-weight: bold; color: #bbb; text-transform: capitalize; }
-            .af-highlight { color: #fff; font-weight: bold; }
-            .af-delta-up-good      { color: ${COLORS.good};      font-size: 11px; }
-            .af-delta-up-potential { color: ${COLORS.potential};  font-size: 11px; }
-            .af-delta-up-bad       { color: ${COLORS.bad};        font-size: 11px; }
-            .af-delta-up-good-7d      { color: ${COLORS.good};      font-size: 11px; }
-            .af-delta-up-potential-7d { color: ${COLORS.potential};  font-size: 11px; }
-            .af-delta-up-bad-7d       { color: ${COLORS.bad};        font-size: 11px; }
-            .af-delta-jail-up   { color: ${COLORS.bad};    font-size: 11px; }
-            .af-delta-jail-down { color: ${COLORS.good};   font-size: 11px; }
-            .af-delta-zero { color: ${COLORS.muted};  font-size: 11px; }
-            .af-section-label {
-                font-size: 11px;
-                color: ${COLORS.muted};
-                text-transform: uppercase;
-                letter-spacing: 0.5px;
-                margin: 8px 0 4px;
-                font-weight: bold;
-            }
-            .af-spinner {
-                display: inline-block;
-                width: 12px; height: 12px;
-                border: 2px solid #555;
-                border-top-color: ${COLORS.accent};
-                border-radius: 50%;
-                animation: af-spin 0.7s linear infinite;
-                vertical-align: middle;
-                margin-right: 6px;
-            }
+            #af-panel { font-size: 13px; background: ${COLORS.bg}; border: 1px solid ${COLORS.border}; border-radius: 6px;
+                margin-top: 10px; color: ${COLORS.text}; overflow: hidden; width: 100%; clear: both; box-sizing: border-box; }
+            #af-panel .af-header { background: ${COLORS.header}; padding: 8px 12px; display: flex; justify-content: space-between;
+                align-items: center; border-bottom: 1px solid ${COLORS.border}; cursor: pointer; user-select: none; }
+            #af-panel .af-title { font-weight: bold; color: ${COLORS.accent}; letter-spacing: 0.4px; }
+            #af-panel .af-toggle { font-size: 11px; color: ${COLORS.muted}; transition: transform 0.2s; }
+            #af-panel.af-collapsed .af-toggle { transform: rotate(-90deg); }
+            #af-panel.af-collapsed .af-body { display: none; }
+            #af-panel .af-body { padding: 10px 12px; }
+            #af-panel .af-status { color: ${COLORS.muted}; font-size: 12px; margin-bottom: 8px; }
+            #af-panel .af-score-box { border: 2px solid; border-radius: 5px; padding: 10px 14px; margin-bottom: 10px;
+                font-weight: bold; font-size: 15px; text-align: center; }
+            #af-panel .af-reasons { font-size: 11px; font-weight: normal; color: ${COLORS.text}; margin-top: 4px; }
+            #af-panel .af-key-btn { margin-left: 8px; background: ${COLORS.accent}; color: #fff; border: none; padding: 3px 10px;
+                border-radius: 4px; font-size: 12px; font-weight: bold; cursor: pointer; }
+            #af-panel .af-section-label { font-size: 11px; color: ${COLORS.muted}; text-transform: uppercase; letter-spacing: 0.5px;
+                margin: 8px 0 4px; font-weight: bold; }
+            #af-panel .af-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+            #af-panel .af-table th { background: ${COLORS.bgAlt}; color: ${COLORS.muted}; text-align: left; padding: 5px 8px;
+                border-bottom: 1px solid ${COLORS.border}; text-transform: uppercase; font-size: 10px; letter-spacing: 0.5px; }
+            #af-panel .af-table td { padding: 5px 8px; border-bottom: 1px solid #2a2a2a; }
+            #af-panel .af-table tr:last-child td { border-bottom: none; }
+            #af-panel .af-table tr:nth-child(even) td { background: ${COLORS.bgAlt}; }
+            #af-panel .af-stat-name { font-weight: bold; color: #bbb; }
+            #af-panel .af-bold { color: #fff; font-weight: bold; }
+            #af-panel .af-change { font-size: 11px; }
+            #af-panel .af-spinner { display: inline-block; width: 12px; height: 12px; border: 2px solid #555; border-top-color: ${COLORS.accent};
+                border-radius: 50%; animation: af-spin 0.7s linear infinite; vertical-align: middle; margin-right: 6px; }
             @keyframes af-spin { to { transform: rotate(360deg); } }
+            #af-badge { margin: 5px 0; font-size: 12px; font-weight: bold; }
+            #af-badge .af-pill { margin-left: 6px; padding: 2px 6px; border-radius: 4px; }
         `;
         document.head.appendChild(style);
     }
 
-    function buildPanel() {
+    // ─── Panel ────────────────────────────────────────────────────────────────
+    const getTitleBar = () => document.querySelector('div.content-title.m-bottom10');
+
+    function renderPanel(playerId) {
+        const titleBar = getTitleBar();
+        document.getElementById('af-panel')?.remove();
+        document.getElementById('af-badge')?.remove();
+
         const panel = document.createElement('div');
         panel.id = 'af-panel';
-        panel.classList.add('af-collapsed');
+        panel.className = 'af-collapsed';
         panel.innerHTML = `
-            <div class="af-header" id="af-header">
-                <div class="af-header-title">
-                    🚔 ArrestFinder
-                </div>
-                <span class="af-toggle-icon">▼</span>
-            </div>
-            <div id="af-body">
-                <div id="af-status"></div>
-                <div id="af-verdict-box"></div>
-                <div id="af-table-wrap"></div>
-            </div>
-        `;
-        return panel;
-    }
+            <div class="af-header"><span class="af-title">🚔 ArrestFinder</span><span class="af-toggle">▼</span></div>
+            <div class="af-body"><div class="af-status"></div><div class="af-result"></div></div>`;
+        panel.querySelector('.af-header').addEventListener('click', () => panel.classList.toggle('af-collapsed'));
+        titleBar.appendChild(panel);
 
-    function deltaJail(now, then) {
-        if (now == null || then == null) return '';
-        const d = now - then;
-        if (d === 0) return `<span class="af-delta-zero">±0</span>`;
-        if (d > 0)   return `<span class="af-delta-jail-up">+${fmtNum(d)}</span>`;
-        return `<span class="af-delta-jail-down">${fmtNum(d)}</span>`;
-    }
-
-    function deltaCrime(now, then, window) {
-        if (now == null || then == null) return '';
-        const d = now - then;
-        if (d === 0) return `<span class="af-delta-zero">±0</span>`;
-
-        let cls;
-        if (window === '14d') {
-            if (d >= 500)      cls = 'af-delta-up-good';
-            else if (d >= 250) cls = 'af-delta-up-potential';
-            else               cls = 'af-delta-up-bad';
-        } else {
-            if (d >= 250)      cls = 'af-delta-up-good-7d';
-            else if (d >= 125) cls = 'af-delta-up-potential-7d';
-            else               cls = 'af-delta-up-bad-7d';
+        const status = panel.querySelector('.af-status');
+        const apiKey = getApiKey();
+        if (!apiKey) {
+            status.innerHTML = `<span style="color:${COLORS.red}">⚠ API Key Missing</span><button class="af-key-btn">Set API Key</button>`;
+            status.querySelector('button').addEventListener('click', () => promptForKey(playerId));
+            return;
         }
-        return `<span class="${cls}">+${fmtNum(d)}</span>`;
+        analyze(playerId, apiKey, panel);
     }
 
-    function buildResultTable(statsNow, statsDays7, statsDays14) {
-        const STAT_ORDER = [
-            'jailed',
-            'criminaloffenses',
-            'vandalism',
-            'theft',
-            'counterfeiting',
-            'fraud',
-            'illicitservices',
-            'cybercrime',
-            'extortion',
-            'illegalproduction',
-            'nerverefills',
-        ];
-
-        const LABELS = {
-            jailed:              'Times Jailed',
-            criminaloffenses:    'Criminal Offenses',
-            vandalism:           'Vandalism',
-            theft:               'Theft',
-            counterfeiting:      'Counterfeiting',
-            fraud:               'Fraud',
-            illicitservices:     'Illicit Services',
-            cybercrime:          'Cybercrime',
-            extortion:           'Extortion',
-            illegalproduction:   'Illegal Production',
-            nerverefills:        'Nerve Refills',
-        };
-
-        let rows = '';
-        for (const stat of STAT_ORDER) {
-            const now    = statsNow[stat];
-            const days7  = statsDays7[stat];
-            const d14    = statsDays14[stat];
-            const isJail = stat === 'jailed';
-            const deltaDays7 = isJail ? deltaJail(now, days7) : deltaCrime(now, days7, '7d');
-            const delta14d   = isJail ? deltaJail(now, d14)   : deltaCrime(now, d14,   '14d');
-            rows += `
-                <tr>
-                    <td class="af-stat-name${isJail ? ' af-highlight' : ''}">${LABELS[stat] ?? stat}</td>
-                    <td class="${isJail ? 'af-highlight' : ''}">${fmtNum(now)}</td>
-                    <td>${fmtNum(days7)} ${deltaDays7}</td>
-                    <td>${fmtNum(d14)} ${delta14d}</td>
-                </tr>
-            `;
-        }
-
-        return `
-            <div class="af-section-label">Stat Breakdown</div>
-            <table class="af-table">
-                <thead>
-                    <tr>
-                        <th>Stat</th>
-                        <th>Now</th>
-                        <th>7 Days Ago</th>
-                        <th>14 Days Ago</th>
-                    </tr>
-                </thead>
-                <tbody>${rows}</tbody>
-            </table>
-        `;
-    }
-
-    // ─── Main Logic ───────────────────────────────────────────────────────────
-    async function runAnalysis(userId, apiKey, statusEl, verdictBox, tableWrap, badge) {
-        tableWrap.style.display = 'none';
-        verdictBox.style.display = 'none';
-
-        const steps = [
-            { label: 'Fetching current stats…',            ts: nowTs() },
-            { label: 'Fetching stats from 7 days ago…',    ts: sevenDaysAgoTs() },
-            { label: 'Fetching stats from 14 days ago…',   ts: fourteenDaysAgoTs() },
-        ];
-
-        const results = [];
-        for (const step of steps) {
-            statusEl.style.display = 'block';
-            statusEl.innerHTML = `<span class="af-spinner"></span>${step.label}`;
+    async function analyze(playerId, apiKey, panel) {
+        const status = panel.querySelector('.af-status');
+        const snapshots = [];
+        for (const [daysAgo, label] of [[0, 'current stats'], [7, 'stats from 7 days ago'], [14, 'stats from 14 days ago']]) {
+            status.innerHTML = `<span class="af-spinner"></span>Fetching ${label}…`;
             try {
-                const url  = buildUrl(userId, apiKey, step.ts);
-                const json = await fetchGM(url);
-                if (json.error) {
-                    throw new Error(`API error ${json.error.code}: ${json.error.error}`);
-                }
-                results.push(parseStats(json));
+                snapshots.push(await fetchStats(playerId, apiKey, daysAgo));
             } catch (err) {
-                statusEl.textContent = `❌ ${err.message}`;
+                status.textContent = `❌ ${err.message}`;
                 return;
             }
         }
+        status.remove();
 
-        statusEl.style.display = 'none';
-        statusEl.innerHTML = '';
+        const { score, reasons } = scoreTarget(...snapshots);
+        const { label, color } = SCORE_STYLES[score];
+        const textColor = score === 3 || score === 4 ? '#1a1a1a' : '#fff';
 
-        const [statsNow, statsDays7, statsDays14] = results;
+        panel.querySelector('.af-result').innerHTML = `
+            <div class="af-score-box" style="color:${color}; border-color:${color}; background:${color}22">
+                Arrest score ${score}/5 · ${label}<div class="af-reasons">${reasons.join(' · ')}</div>
+            </div>
+            ${buildStatsTable(...snapshots)}`;
 
-        const { score, reasons } = classify(statsNow, statsDays7, statsDays14);
-        const { label, color } = SCORE_STYLE[score];
-
-        updateBadge(badge, score);
-
-        verdictBox.style.display = 'block';
-        verdictBox.style.background = color + '22';
-        verdictBox.style.borderColor = color;
-        verdictBox.style.color = color;
-
-        verdictBox.innerHTML = `Arrest score ${score}/5 · ${label}`
-            + `<div class="af-reasons">${reasons.join(' · ')}</div>`;
-
-        tableWrap.style.display = 'block';
-        tableWrap.innerHTML = buildResultTable(statsNow, statsDays7, statsDays14);
+        const badge = document.createElement('div');
+        badge.id = 'af-badge';
+        badge.innerHTML = `Arrest:<span class="af-pill" style="background:${color}; color:${textColor}">${score}/5 · ${label}</span>`;
+        getTitleBar().appendChild(badge);
     }
 
-    // ─── Injection ────────────────────────────────────────────────────────────
-    function injectPanel(userId) {
-        const container = document.querySelector('div.content-title.m-bottom10');
-        if (!container) {
-            console.warn('[ArrestFinder] Could not find div.content-title.m-bottom10 — aborting injection.');
-            return;
-        }
+    function promptForKey(playerId) {
+        const input = prompt('ArrestFinder — Enter your Torn API v2 key:\n(Leave blank to clear the saved key)', getApiKey());
+        if (input === null) return;
+        setApiKey(input.trim());
+        if (playerId && getTitleBar()) renderPanel(playerId);
+    }
 
-        if (document.getElementById('af-panel')) return;
+    // ─── Start ────────────────────────────────────────────────────────────────
+    function init() {
+        const params = new URLSearchParams(location.search);
+        const playerId = params.get('XID') || params.get('xid');
+
+        if (HAS_GM.menu) {
+            GM_registerMenuCommand('🔑 Set API Key', () => promptForKey(playerId));
+            GM_registerMenuCommand('🗑️ Clear API Key', () => {
+                if (!confirm('ArrestFinder: Clear the saved API key?')) return;
+                setApiKey('');
+                if (playerId && getTitleBar()) renderPanel(playerId);
+            });
+        }
+        if (!playerId) return;
 
         injectStyles();
-        const panel = buildPanel();
-        container.appendChild(panel);
-
-        const badge = injectBadge();
-
-        const header     = panel.querySelector('#af-header');
-        const statusEl   = panel.querySelector('#af-status');
-        const verdictBox = panel.querySelector('#af-verdict-box');
-        const tableWrap  = panel.querySelector('#af-table-wrap');
-
-        header.addEventListener('click', () => {
-            panel.classList.toggle('af-collapsed');
-        });
-
-        const key = getSavedKey();
-        if (!key) {
-            statusEl.style.display = 'block';
-            statusEl.innerHTML = `
-                <span style="color:#e74c3c;">⚠ API Key Missing</span>
-                <button id="af-set-key-btn" class="af-set-key-btn">Set API Key</button>
-            `;
-            document.getElementById('af-set-key-btn').addEventListener('click', () => {
-                const input = prompt('ArrestFinder — Enter your Torn API v2 key:');
-                if (input === null) return;
-                const trimmed = input.trim();
-                if (!trimmed) return;
-                saveKey(trimmed);
-                panel.remove();
-                injectPanel(userId);
-            });
-            return;
-        }
-
-        runAnalysis(userId, key, statusEl, verdictBox, tableWrap, badge);
+        const waitForTitleBar = () => getTitleBar() ? renderPanel(playerId) : setTimeout(waitForTitleBar, 300);
+        waitForTitleBar();
     }
 
-    // ─── Entry Point ──────────────────────────────────────────────────────────
-    function init() {
-        registerMenuCommands();
-
-        const userId = getTargetUserId();
-        if (!userId) return;
-
-        const tryInject = () => {
-            const target = document.querySelector('div.content-title.m-bottom10');
-            if (target) {
-                injectPanel(userId);
-            } else {
-                setTimeout(tryInject, 300);
-            }
-        };
-
-        tryInject();
-    }
-
-    // ─── Wait for DOM ─────────────────────────────────────────────────────────
-    if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', init);
-    } else {
-        init();
-    }
-
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+    else init();
 })();
