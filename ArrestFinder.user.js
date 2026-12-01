@@ -2,7 +2,7 @@
 // @name         ArrestFinder
 // @author       Sin_Vida (Craezin)
 // @namespace    https://www.torn.com/
-// @version      1.2.2
+// @version      1.3.0
 // @description  Scores a player as an arrest target from 1 (unlikely) to 5 (very likely) using their jail and crime stats over the last 14 days.
 // @match        https://www.torn.com/profiles.php*
 // @downloadURL  https://github.com/Craezin/ArrestFinder/raw/refs/heads/main/ArrestFinder.user.js
@@ -21,6 +21,8 @@
 
     // ─── Settings ─────────────────────────────────────────────────────────────
     const API_KEY_STORAGE = 'arrestfinder_apikey';
+    const CACHE_STORAGE   = 'arrestfinder_cache';
+    const CACHE_LIFETIME  = 60 * 60 * 1000;   // reuse a player's stats for 1 hour
     const DAY_SECONDS     = 24 * 60 * 60;
     const CRIME_TYPES     = ['vandalism', 'theft', 'counterfeiting', 'fraud', 'illicitservices', 'cybercrime', 'extortion', 'illegalproduction'];
     const REQUESTED_STATS = ['jailed', 'nerverefills', ...CRIME_TYPES];
@@ -69,6 +71,28 @@
         } else {
             try { sessionStorage.setItem(API_KEY_STORAGE, key); } catch { /* storage unavailable */ }
         }
+    }
+
+    // ─── Cache: { [playerId]: { savedAt, snapshots: [now, weekAgo, twoWeeksAgo] } } ──
+    function loadCache() {
+        try {
+            const json = HAS_GM.get ? GM_getValue(CACHE_STORAGE, '{}') : localStorage.getItem(CACHE_STORAGE);
+            return JSON.parse(json || '{}');
+        } catch { return {}; }
+    }
+
+    function getCachedEntry(playerId) {
+        const entry = loadCache()[playerId];
+        return entry && Date.now() - entry.savedAt < CACHE_LIFETIME ? entry : null;
+    }
+
+    function cacheSnapshots(playerId, snapshots) {
+        const cache = loadCache();
+        for (const id in cache) if (Date.now() - cache[id].savedAt >= CACHE_LIFETIME) delete cache[id];   // drop expired players
+        cache[playerId] = { savedAt: Date.now(), snapshots };
+        const json = JSON.stringify(cache);
+        if (HAS_GM.set) GM_setValue(CACHE_STORAGE, json);
+        else try { localStorage.setItem(CACHE_STORAGE, json); } catch { /* storage unavailable */ }
     }
 
     function fetchJson(url) {
@@ -197,6 +221,8 @@
             #af-panel .af-status { color: ${COLORS.muted}; font-size: 12px; margin-bottom: 8px; }
             #af-panel .af-score-box { border: 2px solid; border-radius: 5px; padding: 10px 14px; margin-bottom: 10px;
                 font-weight: bold; font-size: 15px; text-align: center; }
+            #af-panel .af-cache-note { font-size: 11px; color: ${COLORS.muted}; text-align: right; margin: -4px 0 4px; }
+            #af-panel .af-refresh { color: ${COLORS.accent}; text-decoration: none; }
             #af-panel .af-reasons { font-size: 11px; font-weight: normal; color: ${COLORS.text}; margin-top: 4px; }
             #af-panel .af-key-btn { margin-left: 8px; background: ${COLORS.accent}; color: #fff; border: none; padding: 3px 10px;
                 border-radius: 4px; font-size: 12px; font-weight: bold; cursor: pointer; }
@@ -247,30 +273,48 @@
         analyze(playerId, apiKey, panel);
     }
 
-    async function analyze(playerId, apiKey, panel) {
+    async function analyze(playerId, apiKey, panel, forceRefresh = false) {
         const status = panel.querySelector('.af-status');
-        const snapshots = [];
-        for (const [daysAgo, label] of [[0, 'current stats'], [7, 'stats from 7 days ago'], [14, 'stats from 14 days ago']]) {
-            status.innerHTML = `<span class="af-spinner"></span>Fetching ${label}…`;
-            try {
-                snapshots.push(await fetchStats(playerId, apiKey, daysAgo));
-            } catch (err) {
-                status.textContent = `❌ ${err.message}`;
-                return;
-            }
-        }
-        status.remove();
+        const result = panel.querySelector('.af-result');
+        let entry = forceRefresh ? null : getCachedEntry(playerId);
+        const fromCache = Boolean(entry);
 
-        const { score, reasons } = scoreTarget(...snapshots);
+        if (!entry) {
+            const snapshots = [];
+            result.innerHTML = '';
+            status.hidden = false;
+            for (const [daysAgo, label] of [[0, 'current stats'], [7, 'stats from 7 days ago'], [14, 'stats from 14 days ago']]) {
+                status.innerHTML = `<span class="af-spinner"></span>Fetching ${label}…`;
+                try {
+                    snapshots.push(await fetchStats(playerId, apiKey, daysAgo));
+                } catch (err) {
+                    status.textContent = `❌ ${err.message}`;
+                    return;
+                }
+            }
+            cacheSnapshots(playerId, snapshots);
+            entry = { savedAt: Date.now(), snapshots };
+        }
+        status.hidden = true;
+
+        const { score, reasons } = scoreTarget(...entry.snapshots);
         const { label, color } = SCORE_STYLES[score];
         const textColor = score === 3 || score === 4 ? '#1a1a1a' : '#fff';
+        const minutesOld = Math.floor((Date.now() - entry.savedAt) / 60000);
 
-        panel.querySelector('.af-result').innerHTML = `
+        result.innerHTML = `
             <div class="af-score-box" style="color:${color}; border-color:${color}; background:${color}22">
                 Arrest score ${score}/5 · ${label}<div class="af-reasons">${reasons.join(' · ')}</div>
             </div>
-            ${buildStatsTable(...snapshots)}`;
+            <div class="af-cache-note">${fromCache ? 'Cached · ' : ''}Fetched ${minutesOld < 1 ? 'just now' : `${minutesOld} min ago`}
+                · <a href="#" class="af-refresh">↻ Refresh</a></div>
+            ${buildStatsTable(...entry.snapshots)}`;
+        result.querySelector('.af-refresh').addEventListener('click', (event) => {
+            event.preventDefault();
+            analyze(playerId, apiKey, panel, true);
+        });
 
+        document.getElementById('af-badge')?.remove();
         const badge = document.createElement('div');
         badge.id = 'af-badge';
         badge.innerHTML = `Arrest:<span class="af-pill" style="background:${color}; color:${textColor}">${score}/5 · ${label}</span>`;
